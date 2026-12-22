@@ -636,6 +636,10 @@ Twenty bars from 40 Hz to 16 kHz with falling peak markers, about 25 frames per
 second. Rpm polling and the SD log carry on behind it, and `Shift!` and the
 shift LED still work here.
 
+<img src="images/music-demo.png" alt="Music page: twenty green, yellow and red segmented bars with white peak markers, labelled 60 Hz to 8 kHz" width="480">
+
+*Rendered on a PC from the firmware's own drawing code in demo mode (a synthetic beat, a gliding note and a hiss), not a photo of the CYD.*
+
 The audio comes from a microphone or from a cable to the stereo. Both use IO35
 and the same firmware, so connect only one at a time. The microphone is the
 easier start; the cable shows only the music.

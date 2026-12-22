@@ -8,6 +8,10 @@ Reads a **Bosch Motronic M2.10.4** (Alfa Romeo 145 QV, part 0261204478) over the
 
 *Finished and working in the car: a live session at a cold fast idle — 1280 rpm, 14.53 V with the alternator charging, coolant and intake air both still at 20 °C, air quantity 57, and the ECU's own part numbers along the bottom. The quadrifoglio on the lid is the multi-colour inlay printed in white and green.*
 
+<img src="docs/images/music-demo.png" alt="The music spectrum page in demo mode" width="420">
+
+*The music page, rendered on a PC from the firmware's own drawing code in demo mode (a synthetic beat, a gliding note and a hiss), not a photo of the CYD.*
+
 The full bring-up story, wiring, protocol findings and troubleshooting are in **[docs/kwp71-m2104-bringup.md](docs/kwp71-m2104-bringup.md)**.
 
 ## Repository layout
