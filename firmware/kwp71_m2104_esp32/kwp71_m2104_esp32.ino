@@ -66,6 +66,8 @@
 #endif
 #include "driver/uart.h"
 #include "driver/gpio.h"
+#include "esp_adc/adc_continuous.h"
+#include "spectrum.h"
 
 TFT_eSPI tft = TFT_eSPI();
 
@@ -80,6 +82,10 @@ TFT_eSPI tft = TFT_eSPI();
 #define RGB_G_PIN 16
 #define RGB_B_PIN 17
 #define LDR_PIN   34           // light sensor, ADC1 channel 6
+// Music in, for the spectrum page: connector P3, pin IO35. Never straight from
+// the stereo - it needs the bias and level circuit in the docs.
+#define AUDIO_CHANNEL ADC_CHANNEL_7   // = GPIO35, input-only, on ADC1
+#define AUDIO_RATE    40000           // asked for; the real rate is measured
 // Touchscreen: the XPT2046 is on its own SPI bus here (CS 33, MOSI 32, MISO 39,
 // CLK 25), which TFT_eSPI's built-in touch cannot drive. A tap only has to
 // switch page, so only press detection is needed, never coordinates - and
@@ -101,10 +107,13 @@ TFT_eSPI tft = TFT_eSPI();
 // to read low for this many frames in a row before it counts.
 #define TOUCH_HOLD_FRAMES 3    // 3 x DASH_FRAME_MS = 120 ms
 
-// Two pages, switched by tapping anywhere. The diagnostics page sweeps the ADC
-// channels instead of the usual rotation, so it needs its own state.
-#define PAGE_DASH 0
-#define PAGE_DIAG 1
+// Three pages; a tap anywhere goes to the next. The diagnostics page sweeps the
+// ADC channels instead of the usual rotation, so it needs its own state. The
+// music page leaves the poller alone: rpm and the SD log carry on behind it.
+#define PAGE_DASH  0
+#define PAGE_DIAG  1
+#define PAGE_MUSIC 2
+#define PAGE_COUNT 3
 #define ADC_SWEEP_N 0x0C       // channels 00-0B answer; 0C-0F never reply, and
                                // asking for them would look like a lost session
 #define DIAG_COLS 4            // 12 channels as 4 x 3 cells
@@ -877,7 +886,7 @@ void diagFrame() {
              i == 0x01 || i == 0x07 ? TFT_WHITE : COL_LABEL, COL_BG, 0);
   }
   drawText("SESSION", DIAG_X, 150, ML_DATUM, 1, COL_LABEL, COL_BG, 0);
-  drawText("tap anywhere to go back", 314, 232, MR_DATUM, 1, COL_LABEL, COL_BG, 0);
+  drawText("tap anywhere for music", 314, 232, MR_DATUM, 1, COL_LABEL, COL_BG, 0);
   // log state bottom left, beside that hint, using space already there
 }
 
@@ -963,6 +972,174 @@ void diagUpdate(bool force) {
   }
 }
 
+// ---- Music page: a spectrum of the audio on GPIO35. Everything here runs in
+// the display task on core 0, so sampling and FFT never delay a K-line echo.
+#define MUS_X      10
+#define MUS_PITCH  15
+#define MUS_W      12
+#define MUS_BASE   204          // bottom of the bars
+#define MUS_SEGS   32           // LED-style segments per bar
+#define MUS_SEG_H  5            // of which 1 px is the gap
+#define MUS_LDR_MS 5000         // how often sampling pauses for the light sensor
+
+adc_continuous_handle_t audioAdc = NULL;
+bool audioRunning = false;
+bool audioClip = false;         // the last frame touched either end of the ADC
+bool audioOpen = false;         // pin sits at 0 V: the bias circuit is not there
+uint16_t audioBuf[SPEC_HOP];
+int8_t musSeg[SPEC_BANDS], musPeak[SPEC_BANDS];   // what is on the screen now
+String musMsgShown;
+
+// Fills audioBuf, waiting for the samples. False = the ADC gave nothing.
+bool audioRead() {
+#if DEMO_MODE
+  // A beat, a gliding note and a hiss, so the page can be judged without a car.
+  static uint32_t n = 0;
+  static float ph = 0;
+  for (int i = 0; i < SPEC_HOP; i++, n++) {
+    float t = n / (float)AUDIO_RATE;
+    float beat = expf(-6.0f * fmodf(t, 0.5f));
+    float hat = expf(-25.0f * fmodf(t + 0.25f, 0.5f));
+    ph += 2 * PI * (700.0f + 500.0f * sinf(t * 0.9f)) / AUDIO_RATE;
+    if (ph > 2 * PI) ph -= 2 * PI;
+    audioBuf[i] = 1900 + 900 * beat * sinf(2 * PI * 60.0f * fmodf(t, 1.0f)) +
+                  250 * sinf(ph) + hat * random(-300, 300);
+  }
+  vTaskDelay(pdMS_TO_TICKS(DASH_FRAME_MS));
+#else
+  if (!audioRunning) return false;
+  uint32_t have = 0;
+  while (have < sizeof(audioBuf)) {
+    uint32_t got = 0;
+    if (adc_continuous_read(audioAdc, (uint8_t *)audioBuf + have,
+                            sizeof(audioBuf) - have, &got, 100) != ESP_OK) return false;
+    have += got;
+  }
+#endif
+  int lo = 4095, hi = 0;
+  for (int i = 0; i < SPEC_HOP; i++) {
+    audioBuf[i] &= 0x0FFF;                     // the top 4 bits are the channel
+    lo = min(lo, (int)audioBuf[i]);
+    hi = max(hi, (int)audioBuf[i]);
+  }
+  audioOpen = hi < 200;
+  audioClip = !audioOpen && (lo < 5 || hi > 4090);
+  return true;
+}
+
+// ADC1 is shared with the light sensor: analogRead() only works while this is
+// stopped, which is why it runs on the music page alone.
+void audioStop() {
+  if (audioRunning) adc_continuous_stop(audioAdc);
+  audioRunning = false;
+}
+
+void audioStart() {
+  specClear();
+#if !DEMO_MODE
+  if (!audioAdc) {
+    adc_continuous_handle_cfg_t hc = {};
+    hc.max_store_buf_size = 8192;              // 100 ms
+    hc.conv_frame_size = 1024;
+    hc.flags.flush_pool = 1;                   // if drawing lags, keep the newest
+    adc_digi_pattern_config_t pat = {};
+    pat.atten = ADC_ATTEN_DB_12;               // 0 to about 3.1 V
+    pat.channel = AUDIO_CHANNEL;
+    pat.unit = ADC_UNIT_1;
+    pat.bit_width = ADC_BITWIDTH_12;
+    adc_continuous_config_t cc = {};
+    cc.pattern_num = 1;
+    cc.adc_pattern = &pat;
+    cc.sample_freq_hz = AUDIO_RATE;
+    cc.conv_mode = ADC_CONV_SINGLE_UNIT_1;
+    cc.format = ADC_DIGI_OUTPUT_FORMAT_TYPE1;
+    esp_err_t err = adc_continuous_new_handle(&hc, &audioAdc);
+    if (err == ESP_OK) {
+      err = adc_continuous_config(audioAdc, &cc);
+      if (err != ESP_OK) { adc_continuous_deinit(audioAdc); audioAdc = NULL; }
+    }
+    if (err != ESP_OK) {
+      Serial.println("[MUSIC] ADC setup failed: " + String(esp_err_to_name(err)));
+      return;
+    }
+  }
+  adc_continuous_flush_pool(audioAdc);
+  audioRunning = adc_continuous_start(audioAdc) == ESP_OK;
+#endif
+  static bool rated = false;
+  if (rated) return;
+  float rate = AUDIO_RATE;
+#if !DEMO_MODE
+  // The band edges depend on the true sample rate, so time 0.2 s of samples
+  // once instead of trusting the requested number.
+  if (!audioRead()) { Serial.println("[MUSIC] no samples from the ADC"); audioStop(); return; }
+  uint32_t t0 = micros();
+  for (int i = 0; i < 5; i++)
+    if (!audioRead()) { Serial.println("[MUSIC] no samples from the ADC"); audioStop(); return; }
+  rate = 5.0f * SPEC_HOP * 1e6f / (micros() - t0);
+  Serial.println("[MUSIC] sample rate " + String(rate, 0) + " Hz (asked " +
+                 String(AUDIO_RATE) + ")");
+#endif
+  specInit(rate);
+  rated = true;
+}
+
+void musicFrame() {
+  tft.fillScreen(COL_BG);
+  drawTopBar();
+  static const struct { int hz; const char *txt; } marks[] =
+    {{60, "60"}, {125, "125"}, {250, "250"}, {500, "500"},
+     {1000, "1k"}, {2000, "2k"}, {4000, "4k"}, {8000, "8k"}};
+  for (auto &m : marks) {
+    float b = SPEC_BANDS * log2f(m.hz / SPEC_F_LO) / log2f(SPEC_F_HI / SPEC_F_LO);
+    drawText(m.txt, MUS_X + (int)(b * MUS_PITCH), MUS_BASE + 7, MC_DATUM, 1,
+             COL_LABEL, COL_BG, 0);
+  }
+  memset(musSeg, 0, sizeof(musSeg));
+  memset(musPeak, 0, sizeof(musPeak));
+  musMsgShown = "";
+}
+
+uint16_t musColor(int seg, int level, int peak) {
+  if (seg == peak - 1 && peak > level) return TFT_WHITE;
+  if (seg >= level) return COL_BG;
+  return seg >= MUS_SEGS * 85 / 100 ? TFT_RED
+       : seg >= MUS_SEGS * 60 / 100 ? TFT_YELLOW : TFT_GREEN;
+}
+
+// One frame. Waiting for samples paces it; only changed segments are drawn.
+void musicUpdate() {
+  bool ok = audioRead();
+  if (ok) {
+    specPush(audioBuf, SPEC_HOP);
+    specFrame();
+    for (int b = 0; b < SPEC_BANDS; b++) {
+      int level = (int)(specBar[b] * MUS_SEGS + 0.5f);
+      int peak = (int)(specPeak[b] * MUS_SEGS + 0.5f);
+      for (int s = 0; s < MUS_SEGS; s++) {
+        uint16_t c = musColor(s, level, peak);
+        if (c != musColor(s, musSeg[b], musPeak[b]))
+          tft.fillRect(MUS_X + b * MUS_PITCH, MUS_BASE - (s + 1) * MUS_SEG_H,
+                       MUS_W, MUS_SEG_H - 1, c);
+      }
+      musSeg[b] = level;
+      musPeak[b] = peak;
+    }
+  } else {
+    vTaskDelay(pdMS_TO_TICKS(DASH_FRAME_MS));
+  }
+  // CLIP is held for a second: a single clipped frame is too short to read.
+  static unsigned long clipAt = 0;
+  if (ok && audioClip) clipAt = millis() | 1;
+  if (clipAt && millis() - clipAt > 1000) clipAt = 0;
+  String msg = !ok ? "ADC ERROR" : audioOpen ? "NO INPUT ON IO35" : clipAt ? "TOO LOUD: turn the trimmer down"
+             : specLoudest < SPEC_GATE_DB ? "no music" : " ";
+  if (msg != musMsgShown) {
+    drawText(msg, 160, 34, MC_DATUM, 1, clipAt || !ok || audioOpen ? TFT_RED : COL_LABEL, COL_BG, 200);
+    musMsgShown = msg;
+  }
+}
+
 // ---- Called from the K-line code: only store, never draw.
 void dashStatus(const String &txt, uint16_t color) {
   if (!dashMutex) return;
@@ -1010,6 +1187,39 @@ void drawCell(int i, const String &txt, uint16_t color) {
   drawText(txt, cellX(i) + CELL_W / 2, cellY(i) + 54, MC_DATUM, 4, color, COL_BG, CELL_W - 8);
 }
 
+// "Shift!" blinks in the middle of the top bar past RPM_RED, on the same
+// phase as the bar's shift light so the two pulse together. Redrawn when
+// the status was repainted as well, since that clears part of this area.
+// Shared with the music page: over-revving matters whatever is on screen.
+bool shiftTextOn = false;       // "Shift!" currently painted in the top bar
+
+void shiftWarning(int rpm, bool force) {
+  bool want = rpm >= RPM_RED && (millis() / SHIFT_BLINK_MS) % 2;
+  if (want != shiftTextOn || force) {
+    int w = tft.textWidth(SHIFT_TEXT, 2) + 6;
+    tft.fillRect(160 - w / 2, 2, w, 20, COL_BAR);
+    if (want) drawText(SHIFT_TEXT, 160, 12, MC_DATUM, 2, TFT_RED, COL_BAR, 0);
+    shiftTextOn = want;
+  }
+  ledShift(want);               // the onboard LED flashes on the same phase
+}
+
+// Backlight follows the light sensor, heavily smoothed so a hand passing
+// over it or oncoming headlights don't make the screen pump.
+void backlightUpdate(float smooth) {
+  static float ldrAvg = -1;
+  static int blDuty = BL_MAX;
+  ldrRaw = analogRead(LDR_PIN);
+  if (ldrAvg < 0) ldrAvg = ldrRaw;
+  ldrAvg += (ldrRaw - ldrAvg) * smooth;
+  int duty = constrain((int)map((long)ldrAvg, LDR_DARK, LDR_BRIGHT, BL_MIN, BL_MAX),
+                       BL_MIN, BL_MAX);
+  if (abs(duty - blDuty) >= LDR_STEP) {
+    ledcWrite(TFT_BACKLIGHT_PIN, duty);
+    blDuty = duty;
+  }
+}
+
 // ---- Display task (core 0): the only code that draws after setup().
 // The rpm gauge and number glide towards the latest reading every frame, so
 // the needle moves smoothly although new values arrive only ~3-4x/s.
@@ -1021,11 +1231,9 @@ void dashTask(void *param) {
   int dotX = 0;                 // status dot, remembered so it can breathe
   uint16_t dotCol = 0;
   bool dotPulse = false;
-  bool shiftTextOn = false;     // "Shift!" currently painted in the top bar
   uint16_t drawnTacho = COL_LABEL;
   unsigned long sparkAt = 0;
-  float ldrAvg = analogRead(LDR_PIN);
-  int blDuty = BL_MAX;
+  unsigned long musLdrAt = 0;   // last light-sensor pause on the music page
   int drawnPage = PAGE_DASH;
   bool touchWas = false;
   int  touchLow = 0;            // consecutive frames PENIRQ has read low
@@ -1050,15 +1258,18 @@ void dashTask(void *param) {
     bool touched = touchLow >= TOUCH_HOLD_FRAMES;
     if (touched && !touchWas && millis() - touchAt > TOUCH_DEBOUNCE_MS) {
       touchAt = millis();
-      shPage = shPage == PAGE_DASH ? PAGE_DIAG : PAGE_DASH;
-      Serial.println("[TOUCH] page " + String(shPage == PAGE_DASH ? "dash" : "diag") +
+      shPage = (shPage + 1) % PAGE_COUNT;
+      Serial.println("[TOUCH] page " + String(shPage == PAGE_DASH ? "dash" : shPage == PAGE_DIAG ? "diag" : "music") +
                      " (held " + String(touchLow) + " frames)");
     }
     touchWas = touched;
 
     if (shPage != drawnPage) {                   // rebuild the whole screen
+      if (drawnPage == PAGE_MUSIC) audioStop();
+      ledShift(false);                           // may have been mid-blink
       drawnPage = shPage;
       if (drawnPage == PAGE_DASH) dashFrame();
+      else if (drawnPage == PAGE_MUSIC) { musicFrame(); audioStart(); musLdrAt = millis(); }
       else { diagFrame(); diagUpdate(true); }
       // Everything cached as "already drawn" is gone with the old screen.
       drawnRpm = -2; drawnBatt = -2; drawnCool = -2; drawnAirT = -2; drawnAirQ = -2;
@@ -1106,6 +1317,19 @@ void dashTask(void *param) {
       continue;
     }
 
+    if (drawnPage == PAGE_MUSIC) {
+      if (millis() - musLdrAt >= MUS_LDR_MS) {
+        musLdrAt = millis();
+        audioStop();                       // the light sensor is on the same ADC
+        backlightUpdate(0.5f);             // few readings here, so follow faster
+        audioStart();
+      }
+      musicUpdate();
+      shiftWarning(shRpm, sd);
+      vTaskDelay(1);                       // always lets the idle task in
+      continue;
+    }
+
     // rpm: ease towards the target, redraw only when the shown value changes
     int target = shRpm;
     if (target < 0) {
@@ -1147,17 +1371,7 @@ void dashTask(void *param) {
     shiftLight(shown, force);
     peakMarker(shown, force);
 
-    // "Shift!" blinks in the middle of the top bar past RPM_RED, on the same
-    // phase as the bar's shift light so the two pulse together. Redrawn when
-    // the status was repainted as well, since that clears part of this area.
-    bool wantShift = shown >= RPM_RED && (millis() / SHIFT_BLINK_MS) % 2;
-    if (wantShift != shiftTextOn || sd) {
-      int w = tft.textWidth(SHIFT_TEXT, 2) + 6;
-      tft.fillRect(160 - w / 2, 2, w, 20, COL_BAR);
-      if (wantShift) drawText(SHIFT_TEXT, 160, 12, MC_DATUM, 2, TFT_RED, COL_BAR, 0);
-      shiftTextOn = wantShift;
-    }
-    ledShift(wantShift);        // the onboard LED flashes on the same phase
+    shiftWarning(shown, sd);
 
     // rpm history: one sample per SPARK_MS, then the whole strip is redrawn
     if (millis() - sparkAt >= SPARK_MS) {
@@ -1166,16 +1380,7 @@ void dashTask(void *param) {
       sparkDraw();
     }
 
-    // Backlight follows the light sensor, heavily smoothed so a hand passing
-    // over it or oncoming headlights don't make the screen pump.
-    ldrRaw = analogRead(LDR_PIN);
-    ldrAvg += (ldrRaw - ldrAvg) * LDR_SMOOTH;
-    int duty = constrain((int)map((long)ldrAvg, LDR_DARK, LDR_BRIGHT, BL_MIN, BL_MAX),
-                         BL_MIN, BL_MAX);
-    if (abs(duty - blDuty) >= LDR_STEP) {
-      ledcWrite(TFT_BACKLIGHT_PIN, duty);
-      blDuty = duty;
-    }
+    backlightUpdate(LDR_SMOOTH);
 
     float bv = shBatt;
     if (bv != drawnBatt) {

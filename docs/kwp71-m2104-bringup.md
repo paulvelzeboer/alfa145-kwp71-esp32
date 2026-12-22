@@ -427,8 +427,9 @@ Still open:
 
 ## Dashboard on the CYD screen
 
-**There are two pages, and a tap anywhere switches between them.** Page 1 is the
-dashboard below; page 2 is the diagnostics page further down.
+**There are three pages, and a tap anywhere goes to the next one.** Page 1 is the
+dashboard below, page 2 the diagnostics page and page 3 the music spectrum, both
+further down.
 
 The CYD's screen shows a live dashboard: an L-shaped rpm bar wrapping four values in a 2 × 2 grid, each with its own symbol, plus the connection status and the ECU's ID numbers. A boot splash shows the car badge for 5 s first. The detailed log stays on the Serial Monitor at 115200 baud. The layout was confirmed in demo mode on 22 Sep 2026, and the whole dashboard, smoother polling included, ran against the car on 12 Oct 2026.
 
@@ -595,7 +596,7 @@ could vanish for up to its hold time after each zone crossing.
 
 ### Page 2: diagnostics
 
-Tap anywhere to reach it, and again to go back.
+Tap the dashboard to reach it; the next tap goes on to the music page.
 
 | Element | Position | Shows |
 | --- | --- | --- |
@@ -625,6 +626,106 @@ so the page refreshes in about 3.5 s. It deliberately stops at channel `0B`:
 `0C`–`0F` never reply, and asking for them would look like a lost session and
 trigger a reconnect. Rpm is not polled while this page is up, so the gauge is
 stale when you go back — it catches up within a frame or two.
+
+### Page 3: music spectrum
+
+**Status: compiled and desk-tested with synthetic tones, not yet run on the CYD
+or on real audio.**
+
+Twenty bars from 40 Hz to 16 kHz with falling peak markers, about 25 frames per
+second. Rpm polling and the SD log carry on behind it, and `Shift!` and the
+shift LED still work here.
+
+The audio comes from a microphone or from a cable to the stereo. Both use IO35
+and the same firmware, so connect only one at a time. The microphone is the
+easier start; the cable shows only the music.
+
+#### Option A: microphone
+
+A **MAX9814** module needs no other circuit: its output is already centred at
+about 1.25 V and swings at most about 2 V.
+
+| MAX9814 | CYD | Note |
+| --- | --- | --- |
+| VDD | CN1 3.3V | shared with the Click; not 5 V |
+| GND | P3 GND | |
+| OUT | P3 IO35 | ideally through a 1k resistor |
+| GAIN | VDD | lowest gain, 40 dB, for loud music in a car. GND is 50 dB, unconnected 60 dB |
+| AR | unconnected | |
+
+**First power-up:** measure OUT before plugging in P3. It should sit at about
+1.25 V when it is quiet.
+
+- **It hears the whole car.** A four-cylinder at 3000 rpm gives a strong tone
+  around 100 Hz, so the low bars move without music.
+- **The module levels the volume itself**, on top of the auto gain in
+  `spectrum.h`, so background noise can light the bars in quiet moments.
+- **`TOO LOUD` will not appear**: the module distorts before it reaches the ends
+  of the ADC range. If all bars stay high, check the GAIN wire or move the
+  microphone away from the speaker.
+- **Placement:** near a speaker, away from the air vents, and outside the case or
+  behind a small hole in it.
+
+A KY-037/KY-038 is meant for detecting sound, not measuring it. An INMP441 is
+digital and needs more free pins than the CYD has.
+
+#### Option B: cable from the stereo
+
+**Never connect a speaker output or a line output straight to IO35.** The pin
+takes 0 to 3.3 V, and audio swings below zero. This circuit mixes left and right,
+sets the level and centres the signal at 1.65 V:
+
+```text
+L ──10k──┐
+R ──10k──┴── trimmer 10k (top)
+             trimmer wiper ──1µF──┬──1k──┬────────── P3 IO35
+             trimmer bottom ─ GND │      ├──1nF── GND
+                                 47k     ├──|<|── GND   BAT85, stripe to IO35
+                                  │      └──|>|── 3.3V  BAT85, stripe to 3.3V
+3.3V ──10k──┬── 1.65 V ───────────┘
+            ├──10k── GND
+            └──10µF── GND   (+ to 1.65 V)
+```
+
+3.3 V comes from CN1 (shared with the Click), GND and IO35 from P3. Leave the
+other two P3 pins alone: IO22 is the K-line input and IO21 the backlight.
+
+| Stereo has | Put in front of the circuit |
+| --- | --- |
+| RCA pre-outs | RCA Y-splitters and a transformer-type ground-loop isolator |
+| Only speaker wires | A line-output converter (high-to-low adapter). Car speaker minus is **not** ground, so never tie it to GND |
+
+The isolator matters: the CYD's ground runs to the ECU connector, and a second
+ground through the RCA shields can put alternator whine on the speakers.
+
+**First power-up:** measure P3 IO35 before plugging it in. It should sit at
+about 1.65 V with no music and never leave 0–3.3 V. Then play loud music and
+turn the trimmer down until `TOO LOUD` stays away.
+
+#### Messages and how it works
+
+| Message | Meaning |
+| --- | --- |
+| `NO INPUT ON IO35` | the pin is at 0 V: the microphone or circuit is missing or has no 3.3 V |
+| `TOO LOUD: turn the trimmer down` | the signal reaches the end of the ADC's range |
+| `no music` | the input is connected, but the signal is under the noise gate |
+| `ADC ERROR` | the ADC gives no samples; see the `[MUSIC]` line in the serial log |
+
+**The light sensor is on the same ADC**, and single reads do not work while the
+music is being sampled. So sampling runs on this page only, and pauses briefly
+every `MUS_LDR_MS` (5 s) to update the backlight.
+
+**Two things are measured instead of assumed:** the true sample rate, timed once
+and printed as `[MUSIC] sample rate`, and whether the DMA delivers sample pairs
+swapped, which would mirror treble into the wrong bars. The signal processing is
+in `spectrum.h`, with its tuning constants at the top, and has its own desk test:
+
+```sh
+c++ -O2 -o /tmp/test_spectrum tools/test_spectrum.cpp && /tmp/test_spectrum
+```
+
+`DEMO_MODE 1` plays a synthetic beat, so the page can be judged with no input
+circuit at all.
 
 ### Logging to the SD card
 

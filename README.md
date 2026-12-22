@@ -1,6 +1,6 @@
 # Alfa 145 QV KWP71 reader: ESP32 CYD + ISO 9141 Click
 
-Reads a **Bosch Motronic M2.10.4** (Alfa Romeo 145 QV, part 0261204478) over the K-line with the old Bosch **KWP71** protocol. It runs on an **ESP32-2432S028 "Cheap Yellow Display"** with a **MikroE ISO 9141 Click**, and shows a live dashboard on the CYD's screen: an L-shaped rpm bar that runs along the bottom and up the right edge, wrapping four values (battery, coolant, air temp, air quantity), each with its own symbol and coloured by its own reading. It has a cluster-style boot sweep, a peak-hold tick, a 30 s rpm history trace, a blinking red zone with a `Shift!` warning that also flashes the board's own LED, the ECU ID numbers, and a boot splash with the car badge. The backlight dims itself using the CYD's light sensor. **Tapping the screen** switches to a diagnostics page: every ADC channel the ECU answers, raw, the session's extremes, and whether the ECU has any stored fault codes. **Every drive is logged to the micro-SD card** as `/logNNNN.csv`, one row per second.
+Reads a **Bosch Motronic M2.10.4** (Alfa Romeo 145 QV, part 0261204478) over the K-line with the old Bosch **KWP71** protocol. It runs on an **ESP32-2432S028 "Cheap Yellow Display"** with a **MikroE ISO 9141 Click**, and shows a live dashboard on the CYD's screen: an L-shaped rpm bar that runs along the bottom and up the right edge, wrapping four values (battery, coolant, air temp, air quantity), each with its own symbol and coloured by its own reading. It has a cluster-style boot sweep, a peak-hold tick, a 30 s rpm history trace, a blinking red zone with a `Shift!` warning that also flashes the board's own LED, the ECU ID numbers, and a boot splash with the car badge. The backlight dims itself using the CYD's light sensor. **Tapping the screen** switches to a diagnostics page: every ADC channel the ECU answers, raw, the session's extremes, and whether the ECU has any stored fault codes. **A second tap** shows a music spectrum analyzer, fed by a microphone module or from the stereo through a small input circuit (new, not yet tried on the hardware). **Every drive is logged to the micro-SD card** as `/logNNNN.csv`, one row per second.
 
 **Status (12 Oct 2026):** the full handshake and live values work on the real ECU, including the ID blocks (HW 0261204478, SW 1037357941, PN 46525168). A discovery run over all the ECU's ADC channels, in five engine states, identified throttle, battery, coolant, air quantity, intake air temperature and lambda, and gave the rpm and battery scales; all five dashboard values are now read from the car. Tested on the car the same day: the handshake, the smoother dashboard, and the rpm and battery readings all behave, and air temp and air quantity return data that still has to be checked against something known.
 
@@ -20,6 +20,7 @@ The full bring-up story, wiring, protocol findings and troubleshooting are in **
 | `tools/m2104_sim.py` | M2.10.4 simulator: the PC + KKL cable plays the ECU for desk testing (`--fault` fakes a stored fault code) |
 | `tools/check_wakeup.py` | Decodes the 5-baud 0x10 wakeup from a sigrok CSV capture |
 | `tools/kwp71_discover.py` | Asks the ECU for everything it answers (ADC channels, RAM ranges) and logs it to CSV; `--compare` diffs two runs |
+| `tools/test_spectrum.cpp` | Desk test for the music page's signal processing (`spectrum.h`), run on the PC with known tones |
 | `tools/make_case.py` | Generates the case (STL + 3MF) from the dimensions at the top of the file |
 | `tools/trace_badge.py` | Traces a badge image into outlines for the lid |
 | `tools/make_logo_header.py` | Converts a logo image into display data for the sketch |
@@ -38,6 +39,8 @@ The full bring-up story, wiring, protocol findings and troubleshooting are in **
 | Click K screw | ECU diag connector **pin 3 (K)** | 3-pin Fiat/Alfa connector: pin 1 not connected, pin 2 GND, pin 3 K |
 | Click GND | ECU diag connector **pin 2 (GND)** and 12 V minus | shared ground is required |
 | 12 V (1 A fuse) | Click VS terminal + ECU supply | |
+
+For the music page, CYD connector **P3 IO35** takes audio from a MAX9814 microphone module, or from the stereo through an input circuit; both are in [the doc](docs/kwp71-m2104-bringup.md#page-3-music-spectrum). Optional: everything else works without it.
 
 Never connect the K-line or 12 V directly to the ESP32 or the logic analyzer. For probing the K-line, use a 47 kΩ / 15 kΩ divider (see the doc).
 
