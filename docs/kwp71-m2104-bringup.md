@@ -668,7 +668,8 @@ about 1.25 V and swings at most about 2 V.
   of the ADC range. If all bars stay high, check the GAIN wire or move the
   microphone away from the speaker.
 - **Placement:** near a speaker, away from the air vents, and outside the case or
-  behind a small hole in it.
+  behind a small hole in it. The [1-DIN cover](../hardware/README.md#cover-for-the-1-din-storage-compartment)
+  has a holder and sound holes for it.
 
 A KY-037/KY-038 is meant for detecting sound, not measuring it. An INMP441 is
 digital and needs more free pins than the CYD has.

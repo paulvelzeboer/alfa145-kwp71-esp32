@@ -26,6 +26,7 @@ The full bring-up story, wiring, protocol findings and troubleshooting are in **
 | `tools/kwp71_discover.py` | Asks the ECU for everything it answers (ADC channels, RAM ranges) and logs it to CSV; `--compare` diffs two runs |
 | `tools/test_spectrum.cpp` | Desk test for the music page's signal processing (`spectrum.h`), run on the PC with known tones |
 | `tools/make_case.py` | Generates the case (STL + 3MF) from the dimensions at the top of the file |
+| `tools/make_dash_cover.py` | Generates the cover for the 1-DIN storage compartment, with the boards on its back |
 | `tools/trace_badge.py` | Traces a badge image into outlines for the lid |
 | `tools/make_logo_header.py` | Converts a logo image into display data for the sketch |
 | `docs/kwp71-m2104-bringup.md` | Documentation: bring-up plan, results, dashboard, troubleshooting |

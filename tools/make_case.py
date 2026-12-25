@@ -444,7 +444,7 @@ def build_bottom():
     return m
 
 
-def click_holder(m, board_z=None, ox=None, oy=None):
+def click_holder(m, board_z=None, ox=None, oy=None, nubs=True):
     """Slide-in holder for the Click, mounted PINS UP.
 
     The two 8-pin headers sit only 1.27 mm from the long edges, so nothing may
@@ -479,7 +479,7 @@ def click_holder(m, board_z=None, ox=None, oy=None):
             (x0, x0 + CLICK_TERM_X0 - 1.0, x0 + pin_l, x0 + CLICK_TERM_X0 - 1.0),
             (x0 + CLICK_TERM_X1 + 1.0, x1, x0 + CLICK_TERM_X1 + 1.0, x0 + pin_r)):
         m.box(lx0, y0, base, lx1, y0 + CLICK_LEDGE_LEN, bz)          # pillar + ledge
-        if CLICK_NUB_H > 0:                                          # ramped snap nub
+        if nubs and CLICK_NUB_H > 0:                                          # ramped snap nub
             m.wedge(nx0, y0, nx1, y0 + 2.0, bz + CLICK_T + 0.3,
                     bz + CLICK_T + 0.3, bz + CLICK_T + 0.3 + CLICK_NUB_H)
 
