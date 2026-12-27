@@ -1,9 +1,12 @@
 #!/usr/bin/env python3
+# /// script
+# dependencies = ["manifold3d", "numpy"]
+# ///
 """
 make_dash_cover.py - cover for the Alfa 145's 1-DIN storage compartment, with
 the CYD, the ISO 9141 Click and a MAX9814 microphone on its back.
 
-    python3 tools/make_dash_cover.py      # writes hardware/dash_*
+    uv run tools/make_dash_cover.py       # writes hardware/dash_*
 
 It covers the left two thirds (driver's side); the rest stays open for storage,
 with a divider so nothing in there reaches the electronics. The CYD (50 mm) is
@@ -17,6 +20,9 @@ dash. The part is generated front face down, the way it is printed, which turns
 it round: that is what px() does.
 """
 import argparse
+
+import manifold3d
+import numpy as np
 
 import make_case as mc
 
@@ -78,6 +84,67 @@ SCREWS = [(x, y) for x in (X0 + WALL + 3.0, X1 - WALL - 3.0)
 def px(x):
     """Driver's view to print position (front face down)."""
     return X1 - x
+
+
+class Solids(mc.Mesh):
+    """make_case's mesh builder, which writes overlapping blocks, but remembering
+    each block so that fused() can join them into one clean solid. Blocks that
+    merely share an edge are "non-manifold" to a slicer."""
+
+    def __init__(self):
+        super().__init__()
+        self.blocks = []
+
+    def _block(self, add, *args):
+        start = len(self.tris)
+        add(*args)
+        if len(self.tris) > start:                    # box() skips empty ones
+            self.blocks.append(self.tris[start:])
+
+    def box(self, *args):
+        self._block(super().box, *args)
+
+    def wedge(self, *args):
+        self._block(super().wedge, *args)
+
+    def tube(self, *args):
+        self._block(super().tube, *args)
+
+    def prism(self, *args):
+        self._block(super().prism, *args)
+
+    def taper(self, p, q):
+        """Block between a lower and an upper rectangle of four corners each."""
+        def add():
+            self.quad(p[0], p[3], p[2], p[1])
+            self.quad(*q)
+            for i in range(4):
+                j = (i + 1) % 4
+                self.quad(p[i], p[j], q[j], q[i])
+        self._block(add)
+
+    def fused(self):
+        if sum(map(len, self.blocks)) != len(self.tris):
+            raise ValueError("some faces belong to no block and would be lost")
+        solids = []
+        for tris in self.blocks:
+            verts, index = np.unique(np.round(np.array(tris, float), 5).reshape(-1, 3),
+                                     axis=0, return_inverse=True)
+            faces = index.reshape(-1, 3)
+            keep = [len(set(f)) == 3 for f in faces.tolist()]
+            solid = manifold3d.Manifold(manifold3d.Mesh64(verts, faces[keep].astype(np.uint64)))
+            if solid.status() != manifold3d.Error.NoError or solid.volume() <= 0:
+                raise ValueError("block is not a proper solid: %s" % solid.status())
+            solids.append(solid)
+        # Then drop slivers that would collapse when written with 4 decimals.
+        whole = manifold3d.Manifold.batch_boolean(solids, manifold3d.OpType.Add).simplify(0.0005)
+        if len(whole.decompose()) != 1:
+            raise ValueError("the part falls apart into loose pieces")
+        out = whole.to_mesh64()
+        mesh = mc.Mesh()
+        mesh.tris = [tuple(tuple(v) for v in tri)
+                     for tri in out.vert_properties[:, :3][out.tri_verts].tolist()]
+        return mesh
 
 
 def right_plate(m, x0, lo, hi, t):
@@ -151,7 +218,7 @@ def mic_mount(m):
 
 
 def build_cover():
-    m = mc.Mesh()
+    m = Solids()
     w = X1 - X0
     face(m, FACE_T)
     m.box(0, Y0, 0, w, Y0 + WALL, BOX_H)
@@ -168,11 +235,7 @@ def build_cover():
     z0, z1 = BOX_H - 1.0, BOX_H + DIV_DEPTH
     p = [(0, c - a, z0), (WALL, c - a, z0), (WALL, c + a, z0), (0, c + a, z0)]
     q = [(0, c - b, z1), (WALL, c - b, z1), (WALL, c + b, z1), (0, c + b, z1)]
-    m.quad(p[0], p[3], p[2], p[1])
-    m.quad(q[0], q[1], q[2], q[3])
-    for i in range(4):
-        j = (i + 1) % 4
-        m.quad(p[i], p[j], q[j], q[i])
+    m.taper(p, q)
     return m
 
 
@@ -186,7 +249,7 @@ def badge(polys):
               + (mc.CYD_SCREEN_W + mc.SCREEN_MARGIN) / 2)
     x0, x1 = window + BADGE_MARGIN, X1 - BADGE_MARGIN
     scale = min((x1 - x0) / (bx1 - bx0), OPEN_H / (by1 - by0))   # clear of the screws
-    m = mc.Mesh()
+    m = Solids()
     for poly in polys:
         out = [(px((x0 + x1) / 2 + (x - (bx0 + bx1) / 2) * scale),
                 OPEN_H / 2 + (y - (by0 + by1) / 2) * scale) for x, y in poly]
@@ -199,7 +262,7 @@ def badge(polys):
 def build_fitcheck():
     """Thin front plate only: checks the outline on the frame, the window, the
     CYD's holes and glass height, and serves as the drilling template."""
-    m = mc.Mesh()
+    m = Solids()
     t = 1.2
     face(m, t)
     for x, y in SCREWS:
@@ -211,7 +274,7 @@ def build_fitcheck():
 def build_holderfit():
     """Just the Click and microphone corner of the cover, to try both clips and
     the position of the sound holes."""
-    m = mc.Mesh()
+    m = Solids()
     lo, hi = CLICK_Y - CLIP_GAP - CLIP_T - 1.0, MIC_Y + MIC_W + 3.0
     right_plate(m, 0, lo, hi, FACE_T)
     m.box(0, lo, 0, WALL, hi, BOX_H)
@@ -225,20 +288,20 @@ def main():
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--out-dir", default="hardware")
     args = ap.parse_args()
-    cover = build_cover()
+    cover = build_cover().fused()
     if mc.BADGE_FRONT and mc.BADGE_BACK:
         # The badge lies inside the cover's plate; slicers give an overlap to the
         # part listed last, so triangle after cover and clover after triangle.
         n = mc.write_3mf("%s/dash_cover.3mf" % args.out_dir,
                          [("cover", cover, "#303236"),
-                          ("badge triangle", badge(mc.BADGE_BACK), "#F2F2F2"),
-                          ("badge clover", badge(mc.BADGE_FRONT), "#0F7A32")],
+                          ("badge triangle", badge(mc.BADGE_BACK).fused(), "#F2F2F2"),
+                          ("badge clover", badge(mc.BADGE_FRONT).fused(), "#0F7A32")],
                          name="Dash cover")
         print("%-14s %5d triangles  cover + triangle + clover" % ("dash_cover.3mf", n))
     else:
         print("no tools/badge_data.py, so no dash_cover.3mf: run tools/trace_badge.py")
-    for name, mesh in (("dash_cover", cover), ("dash_fitcheck", build_fitcheck()),
-                       ("dash_holderfit", build_holderfit())):
+    for name, mesh in (("dash_cover", cover), ("dash_fitcheck", build_fitcheck().fused()),
+                       ("dash_holderfit", build_holderfit().fused())):
         mesh.save("%s/%s.stl" % (args.out_dir, name), name)
         lo, hi = mesh.bounds()
         print("%-14s %5d triangles  %.1f x %.1f x %.1f mm"
