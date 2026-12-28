@@ -58,8 +58,19 @@ int main() {
   check(fabsf(specLoudest) < 1.5f, "full-scale sine reads about 0 dB");
   reset(); tone(1000, 0, 40000, false, 200);
   check(specBar[loudestBar()] == 0 && specGain == 0, "silence stays dark, gain does not climb");
-  reset(); tone(1000, 40, 40000, false, 400);
-  check(specBar[loudestBar()] > 0.8f, "a quiet tone is brought up by the auto gain");
+  reset(); tone(1000, 140, 40000, false, 400);     // -23 dB
+  check(specBar[loudestBar()] > 0.8f, "a soft tone over the gate is brought up by the auto gain");
+  reset(); tone(1000, 60, 40000, false, 400);      // -31 dB
+  check(specBar[loudestBar()] == 0 && specGain == 0, "background sound under the gate keeps the bars down");
+  tone(1000, 1000, 40000, false, 30);
+  tone(1000, 70, 40000, false, 100);               // -29 dB
+  check(specOpen(), "once open, slightly quieter music keeps it open");
+  tone(1000, 5, 40000, false, 15);
+  check(specOpen(), "a short quiet moment does not close it");
+  tone(1000, 5, 40000, false, 60);
+  check(!specOpen() && specBar[loudestBar()] == 0, "a longer one drops the bars");
+  reset(); tone(1000, 95, 40000, false, 400);      // -27 dB
+  check(specOpen() && specBar[loudestBar()] < 0.8f, "a sound just over the gate does not fill the screen");
   for (float hz : {200.0f, 5000.0f}) {
     reset(); tone(150, 1000, 40000, true, 10);     // music has bass: settles it
     tone(hz, 1000, 40000, true, 60);

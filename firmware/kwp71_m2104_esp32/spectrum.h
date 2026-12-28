@@ -16,9 +16,16 @@
                                // off with frequency and the top would look dead
 #define SPEC_TOP_DB   -6.0f    // auto gain steers the loudest band to here
 #define SPEC_GAIN_MIN -12.0f
-#define SPEC_GAIN_MAX 30.0f
-#define SPEC_GATE_DB  -55.0f   // loudest band below this = silence, so the gain
-                               // does not climb until the noise fills the screen
+#define SPEC_GAIN_MAX 16.0f    // low enough that a sound just over the gate
+                               // does not fill the screen
+#define SPEC_GATE_DB  -27.0f   // the bars stay down until the loudest band gets
+                               // over this. Higher = needs louder sound. The
+                               // serial log prints the level on the music page.
+                               // Measured with the MAX9814 indoors: quiet room
+                               // mostly under -30, music -27 to -16
+#define SPEC_GATE_HYST 4.0f    // once open, it takes this much less to stay open
+#define SPEC_GATE_HOLD 25      // frames (1 s) under that before the bars drop, so
+                               // a short quiet moment does not blank the page
 #define SPEC_FALL     0.045f   // bar fall per frame, as a fraction of full height
 #define SPEC_PEAK_HOLD 15      // frames a peak waits before it drops
 #define SPEC_PEAK_FALL 0.02f
@@ -33,6 +40,7 @@ float specPeak[SPEC_BANDS];    // 0..1
 int   specHold[SPEC_BANDS];
 float specGain = 0;
 float specLoudest = -120;      // dB below full scale, before tilt and gain
+int   specQuiet = SPEC_GATE_HOLD;   // frames in a row under the gate
 bool  specSwap = false;        // sample pairs arrive swapped, see specPush()
 float specOrdA = 0, specOrdB = 0;
 bool  specFresh = true;        // sampling (re)started: specIn holds nothing useful
@@ -61,7 +69,9 @@ void specInit(float rate) {
     specTilt[b] = SPEC_TILT_DB * log2f(sqrtf(specBandHz(b) * specBandHz(b + 1)) / 1000.0f);
 }
 
-void specClear() { specFresh = true; }
+bool specOpen() { return specQuiet < SPEC_GATE_HOLD; }
+
+void specClear() { specFresh = true; specQuiet = SPEC_GATE_HOLD; }
 
 // Appends n raw 12-bit samples (n even). The original ESP32's sample DMA can
 // deliver each pair the wrong way round, which would mirror treble into the
@@ -144,13 +154,16 @@ void specFrame() {
     db[b] += specTilt[b];
     top = fmaxf(top, db[b]);
   }
-  if (specLoudest > SPEC_GATE_DB) {        // down fast, up slowly
+  bool loud = specLoudest > SPEC_GATE_DB - (specOpen() ? SPEC_GATE_HYST : 0);
+  if (loud) specQuiet = 0;
+  else if (specOpen()) specQuiet++;
+  if (loud) {                              // down fast, up slowly
     float err = SPEC_TOP_DB - (top + specGain);
     specGain += err * (err < 0 ? 0.2f : 0.01f);
     specGain = fminf(fmaxf(specGain, SPEC_GAIN_MIN), SPEC_GAIN_MAX);
   }
   for (int b = 0; b < SPEC_BANDS; b++) {
-    float v = specLoudest > SPEC_GATE_DB
+    float v = specOpen()
                 ? (db[b] + specGain + SPEC_RANGE_DB) / SPEC_RANGE_DB : 0;
     v = fminf(fmaxf(v, 0), 1);
     specBar[b] = fmaxf(v, specBar[b] - SPEC_FALL);

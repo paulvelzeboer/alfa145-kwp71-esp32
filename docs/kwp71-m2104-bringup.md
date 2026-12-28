@@ -663,7 +663,12 @@ about 1.25 V and swings at most about 2 V.
 - **It hears the whole car.** A four-cylinder at 3000 rpm gives a strong tone
   around 100 Hz, so the low bars move without music.
 - **The module levels the volume itself**, on top of the auto gain in
-  `spectrum.h`, so background noise can light the bars in quiet moments.
+  `spectrum.h`. So that background noise does not light the bars, they stay down
+  until the sound passes `SPEC_GATE_DB` (-27 dB), and drop again after a second
+  below it. To set it, watch the `[MUSIC] level` lines in the serial log, once
+  with only background noise and once with music, and pick a value in between.
+  Measured indoors: mostly under -30 dB in a quiet room, -27 to -16 dB with music.
+  Not measured in the car yet, where the engine will raise the first range.
 - **`TOO LOUD` will not appear**: the module distorts before it reaches the ends
   of the ADC range. If all bars stay high, check the GAIN wire or move the
   microphone away from the speaker.
