@@ -11,14 +11,16 @@ static void check(bool ok, const char *what) {
   if (!ok) fails++;
 }
 
-// Runs a tone for some frames; swapped = deliver each sample pair reversed.
-static void tone(float hz, float amp, float rate, bool swapped, int frames) {
+// Runs a tone, or two, for some frames; swapped = deliver each sample pair reversed.
+static void tone(float hz, float amp, float rate, bool swapped, int frames,
+                 float hz2 = 0, float amp2 = 0) {
   static long n = 0;
   uint16_t s[SPEC_HOP];
   for (int f = 0; f < frames; f++) {
     for (int i = 0; i < SPEC_HOP; i++, n++)
       s[swapped ? i ^ 1 : i] = (uint16_t)lrintf(
-          1900 + amp * sin(2 * M_PI * hz * n / rate) + rand() % 9 - 4);
+          1900 + amp * sin(2 * M_PI * hz * n / rate) +
+          amp2 * sin(2 * M_PI * hz2 * n / rate) + rand() % 9 - 4);
     specPush(s, SPEC_HOP);
     specFrame();
   }
@@ -55,20 +57,28 @@ int main() {
   }
   specInit(40000);
   reset(); tone(1000, 1890, 40000, false, 3);
-  check(fabsf(specLoudest) < 1.5f, "full-scale sine reads about 0 dB");
+  check(fabsf(specHigh) < 1.5f, "full-scale sine reads about 0 dB");
   reset(); tone(1000, 0, 40000, false, 200);
   check(specBar[loudestBar()] == 0 && specGain == 0, "silence stays dark, gain does not climb");
   reset(); tone(1000, 140, 40000, false, 400);     // -23 dB
   check(specBar[loudestBar()] > 0.8f, "a soft tone over the gate is brought up by the auto gain");
-  reset(); tone(1000, 60, 40000, false, 400);      // -31 dB
+  reset(); tone(1000, 45, 40000, false, 400);      // -33 dB
   check(specBar[loudestBar()] == 0 && specGain == 0, "background sound under the gate keeps the bars down");
   tone(1000, 1000, 40000, false, 30);
-  tone(1000, 70, 40000, false, 100);               // -29 dB
+  tone(1000, 50, 40000, false, 100);               // -32 dB
   check(specOpen(), "once open, slightly quieter music keeps it open");
   tone(1000, 5, 40000, false, 15);
   check(specOpen(), "a short quiet moment does not close it");
   tone(1000, 5, 40000, false, 60);
   check(!specOpen() && specBar[loudestBar()] == 0, "a longer one drops the bars");
+  reset(); tone(45, 325, 40000, false, 400, 1000, 7);      // -16 / -49 dB
+  check(specBar[loudestBar()] == 0, "an idling engine keeps the bars down");
+  reset(); tone(230, 290, 40000, false, 400, 850, 36);     // -17 / -35 dB
+  check(specBar[loudestBar()] == 0, "so does an engine at 3000 rpm");
+  tone(45, 325, 40000, false, 30, 1000, 180);              // -16 / -21 dB
+  check(specOpen() && specBar[10] > 0.5f, "music over an idling engine brings them up");
+  tone(45, 325, 40000, false, 90, 1000, 7);
+  check(specBar[loudestBar()] == 0, "and they drop when only the engine is left");
   reset(); tone(1000, 95, 40000, false, 400);      // -27 dB
   check(specOpen() && specBar[loudestBar()] < 0.8f, "a sound just over the gate does not fill the screen");
   for (float hz : {200.0f, 5000.0f}) {
@@ -83,7 +93,7 @@ int main() {
     check(!specSwap, "normal order is left alone");
   }
   reset(); tone(1000, 0, 40000, false, 1);
-  check(specLoudest < SPEC_GATE_DB, "the first frame after a restart does not flash");
+  check(!specOpen() && specLow < -50 && specHigh < -50, "the first frame after a restart does not flash");
   tone(1000, 1000, 40000, false, 30);
   tone(1000, 0, 40000, false, 120);
   check(specBar[loudestBar()] == 0 && specPeak[loudestBar()] == 0, "bars and peaks fall back");

@@ -18,11 +18,15 @@
 #define SPEC_GAIN_MIN -12.0f
 #define SPEC_GAIN_MAX 16.0f    // low enough that a sound just over the gate
                                // does not fill the screen
-#define SPEC_GATE_DB  -27.0f   // the bars stay down until the loudest band gets
-                               // over this. Higher = needs louder sound. The
-                               // serial log prints the level on the music page.
-                               // Measured with the MAX9814 indoors: quiet room
-                               // mostly under -30, music -27 to -16
+// The bars stay down until there is music. A running engine is as loud as music
+// in the low bands but nearly absent higher up, so the two ranges have their own
+// gate, and either one opens the page. Loudest levels measured in the car with
+// the MAX9814, below / above 800 Hz:
+//   idle -16 / -46,  3000 rpm -17 / -35,  idle with music at 70 % -8 / -21
+// Higher = needs louder sound. The serial log prints both on the music page.
+#define SPEC_GATE_BAND 10      // first band of the upper range: 800 Hz
+#define SPEC_GATE_LOW_DB  -9.0f
+#define SPEC_GATE_HIGH_DB -30.0f
 #define SPEC_GATE_HYST 4.0f    // once open, it takes this much less to stay open
 #define SPEC_GATE_HOLD 25      // frames (1 s) under that before the bars drop, so
                                // a short quiet moment does not blank the page
@@ -39,7 +43,9 @@ float specBar[SPEC_BANDS];     // 0..1, what the screen shows
 float specPeak[SPEC_BANDS];    // 0..1
 int   specHold[SPEC_BANDS];
 float specGain = 0;
-float specLoudest = -120;      // dB below full scale, before tilt and gain
+float specLow = -120, specHigh = -120;   // loudest band below and above
+                               // SPEC_GATE_BAND, dB below full scale, before
+                               // tilt and gain
 int   specQuiet = SPEC_GATE_HOLD;   // frames in a row under the gate
 bool  specSwap = false;        // sample pairs arrive swapped, see specPush()
 float specOrdA = 0, specOrdB = 0;
@@ -144,17 +150,19 @@ void specFrame() {
 
   const float ref = 2048.0f * SPEC_N / 4;  // a full-scale sine, Hann windowed
   float db[SPEC_BANDS], top = -120;
-  specLoudest = -120;
+  specLow = specHigh = -120;
   for (int b = 0; b < SPEC_BANDS; b++) {
     float p = 0;
     for (int k = specBin[b]; k < specBin[b + 1]; k++)
       p = fmaxf(p, specRe[k] * specRe[k] + specIm[k] * specIm[k]);
     db[b] = 10 * log10f(p / (ref * ref) + 1e-12f);
-    specLoudest = fmaxf(specLoudest, db[b]);
+    float &range = b < SPEC_GATE_BAND ? specLow : specHigh;
+    range = fmaxf(range, db[b]);
     db[b] += specTilt[b];
     top = fmaxf(top, db[b]);
   }
-  bool loud = specLoudest > SPEC_GATE_DB - (specOpen() ? SPEC_GATE_HYST : 0);
+  float less = specOpen() ? SPEC_GATE_HYST : 0;
+  bool loud = specLow > SPEC_GATE_LOW_DB - less || specHigh > SPEC_GATE_HIGH_DB - less;
   if (loud) specQuiet = 0;
   else if (specOpen()) specQuiet++;
   if (loud) {                              // down fast, up slowly

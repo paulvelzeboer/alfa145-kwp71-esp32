@@ -1134,14 +1134,15 @@ void musicUpdate() {
   if (clipAt && millis() - clipAt > 1000) clipAt = 0;
   String msg = !ok ? "ADC ERROR" : audioOpen ? "NO INPUT ON IO35" : clipAt ? "TOO LOUD: turn the trimmer down"
              : !specOpen() ? "no music" : " ";
-  // For setting SPEC_GATE_DB: the loudest moment of each second.
-  static float levelMax = -120;
+  // For setting the gates in spectrum.h: the loudest moment of each second.
+  static float lowMax = -120, highMax = -120;
   static unsigned long levelAt = 0;
-  if (ok) levelMax = fmaxf(levelMax, specLoudest);
+  if (ok) { lowMax = fmaxf(lowMax, specLow); highMax = fmaxf(highMax, specHigh); }
   if (millis() - levelAt >= 1000) {
-    Serial.printf("[MUSIC] level %.0f dB, gate %.0f dB, %s\n", levelMax,
-                  SPEC_GATE_DB, specOpen() ? "open" : "closed");
-    levelMax = -120;
+    Serial.printf("[MUSIC] low %.0f dB (gate %.0f), high %.0f dB (gate %.0f), %s\n",
+                  lowMax, SPEC_GATE_LOW_DB, highMax, SPEC_GATE_HIGH_DB,
+                  specOpen() ? "open" : "closed");
+    lowMax = highMax = -120;
     levelAt = millis();
   }
   if (msg != musMsgShown) {
