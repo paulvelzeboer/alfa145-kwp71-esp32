@@ -100,14 +100,16 @@ TFT_eSPI tft = TFT_eSPI();
 #define LOG_EVERY_MS 1000      // one CSV row per second
 
 #define TOUCH_IRQ_PIN 36       // low while the panel is pressed
-#define TOUCH_DEBOUNCE_MS 350
 // GPIO 36 is input-only with no internal pull-up, so PENIRQ is held high only
 // by the touch controller, and the display's SPI plus the backlight PWM are
 // noisy neighbours. A real press lasts far longer than a spike, so the pin has
 // to read low for this many frames in a row before it counts.
 #define TOUCH_HOLD_FRAMES 3    // 3 x DASH_FRAME_MS = 120 ms
-#define UPDATE_HOLD_MS 5000    // holding the screen this long starts update mode
-#define UPDATE_HOLD_GAP_MS 200 // a pressing finger may lose contact this briefly
+#define TOUCH_RELEASE_MS 150   // no contact for this long = finger lifted; a
+                               // pressing finger can lose contact briefly
+#define TOUCH_TAP_MS   1000    // let go sooner = a tap, later = a hold given up
+#define TOUCH_HOLD_MS  5000    // holding: clears faults on the diagnostics page if
+                               // there are any, otherwise starts update mode
 
 // Three pages; a tap anywhere goes to the next. The diagnostics page sweeps the
 // ADC channels instead of the usual rotation, so it needs its own state. The
@@ -182,6 +184,7 @@ unsigned long echoDelayMs = ECHO_DELAY_MS;
 #define ADC_COOLANT 0x03
 #define ADC_AIRQTY  0x04
 #define ADC_AIRTEMP 0x05
+#define ADC_LOAD06  0x06       // follows load, not identified yet; logged to find out
 // Air quantity is a raw count: 6 with the engine off, ~41 at idle, ~70 at
 // 3000 rpm. AIRQ_ZERO is the no-flow reading; set AIRQ_SCALE once there is
 // something to calibrate kg/h against, and change the cell's label from "raw".
@@ -294,6 +297,11 @@ volatile uint8_t adcRaw[ADC_SWEEP_N];    // last raw value per ADC channel
 volatile uint16_t adcSeen = 0;           // bit per channel that has answered
 volatile uint8_t adcDtc[DTC_MAX];        // raw data bytes of the type FC reply
 volatile uint8_t adcDtcLen = 0;          // 0 = request 07 not answered yet
+
+// Clearing the faults: the screen (core 0) asks, loop() (core 1) does it.
+enum { CLR_IDLE, CLR_ASKED, CLR_ENGINE, CLR_REFUSED, CLR_STILL, CLR_NOANSWER };
+volatile int  clrState = CLR_IDLE;
+volatile bool clrHolding = false;        // finger down, on its way to clearing
 // Session extremes, updated by the poller as values decode on the dash page.
 volatile int   maxRpmSeen = 0;
 volatile float minBattSeen = 99, maxBattSeen = -1;
@@ -796,6 +804,10 @@ bool pollDtc(uint8_t *blk, int *len) {
 }
 
 // The raw fault bytes as one CSV field: no spaces, so the row needs no quoting.
+bool faultsStored() {
+  return adcDtcLen > 1 || (adcDtcLen == 1 && adcDtc[0] != 0x00);
+}
+
 String dtcField() {
   String s;
   for (int i = 0; i < adcDtcLen && i < DTC_MAX; i++) {
@@ -824,7 +836,7 @@ bool logBegin() {
     Serial.println("SD: cannot create " + String(logName) + " - driving log is off");
     return false;
   }
-  logFile.println("time_s,link,rpm,batt_v,coolant_c,airtemp_c,airqty_raw,dtc");
+  logFile.println("time_s,link,rpm,batt_v,coolant_c,airtemp_c,airqty_raw,dtc,adc06");
   logFile.flush();
   Serial.println("SD: logging to " + String(logName) + " on a " +
                  String((uint32_t)(SD.cardSize() / (1024ULL * 1024ULL))) + " MB card");
@@ -855,7 +867,8 @@ void logTask(void *param) {
     row += (shBatt >= 0 ? String(shBatt, 2) : String("")) + ",";
     row += (shCool > -999 ? String(shCool, 1) : String("")) + ",";
     row += (shAirT > -999 ? String(shAirT, 1) : String("")) + ",";
-    row += (shAirQ >= 0 ? String(shAirQ, 0) : String("")) + "," + dtcField();
+    row += (shAirQ >= 0 ? String(shAirQ, 0) : String("")) + "," + dtcField() + ",";
+    row += linkUp() && (adcSeen >> ADC_LOAD06 & 1) ? String(adcRaw[ADC_LOAD06]) : String("");
     unsigned long t0 = millis();
     size_t n = logFile.println(row);
     logFile.flush();
@@ -891,8 +904,7 @@ void diagFrame() {
              i == 0x01 || i == 0x07 ? TFT_WHITE : COL_LABEL, COL_BG, 0);
   }
   drawText("SESSION", DIAG_X, 150, ML_DATUM, 1, COL_LABEL, COL_BG, 0);
-  drawText("tap anywhere for music", 314, 232, MR_DATUM, 1, COL_LABEL, COL_BG, 0);
-  // log state bottom left, beside that hint, using space already there
+  // bottom line: log state on the left, what a press does on the right
 }
 
 // What is currently on the page, so only changed numbers are redrawn - the
@@ -906,6 +918,7 @@ long     diagShownRows = -1;
 int      diagShownRpm = -1;
 float    diagShownCoolMin = 1e9, diagShownCoolMax = 1e9;
 float    diagShownBattMin = 1e9, diagShownBattMax = 1e9;
+String   diagShownHint;
 
 void diagUpdate(bool force) {
   // Fault line, at the top because on a diagnostics page it is the headline.
@@ -937,6 +950,20 @@ void diagUpdate(bool force) {
     drawText(txt, DIAG_X, 38, ML_DATUM, 2, col, COL_BG, 300);
     diagShownDtcLen = adcDtcLen;
     for (int i = 0; i < adcDtcLen && i < DTC_MAX; i++) diagShownDtc[i] = adcDtc[i];
+  }
+
+  const char *hint = clrHolding               ? "keep holding to clear"
+                   : clrState == CLR_ASKED    ? "clearing..."
+                   : clrState == CLR_ENGINE   ? "stop the engine first"
+                   : clrState == CLR_REFUSED  ? "the ECU refused to clear"
+                   : clrState == CLR_STILL    ? "the fault is still there"
+                   : clrState == CLR_NOANSWER ? "no answer, try again"
+                   : faultsStored()           ? "hold 5 s to clear faults"
+                                              : "tap anywhere for music";
+  if (force || diagShownHint != hint) {
+    drawText(hint, 314, 232, MR_DATUM, 1,
+             clrHolding || clrState != CLR_IDLE ? TFT_YELLOW : COL_LABEL, COL_BG, 150);
+    diagShownHint = hint;
   }
 
   if (force || (long)logRows != diagShownRows) {
@@ -1239,6 +1266,37 @@ void backlightUpdate(float smooth) {
 
 #include "update_mode.h"     // here, because it draws with the helpers above
 
+// One step of the touch handling, every frame. A tap is reported when the finger
+// lifts, since only then is it known not to be a hold.
+enum { TOUCH_NONE, TOUCH_TAP, TOUCH_HOLD };
+int  touchLow = 0;              // consecutive frames PENIRQ has read low
+bool touchDown = false;
+bool touchDone = false;         // this press was already reported as a hold
+unsigned long touchFrom = 0, touchSeen = 0;
+
+int touchStep(bool low, unsigned long now) {
+  touchLow = low ? touchLow + 1 : 0;
+  if (!touchDown) {
+    if (touchLow >= TOUCH_HOLD_FRAMES) {
+      touchDown = true;
+      touchDone = false;
+      touchFrom = touchSeen = now;
+    }
+    return TOUCH_NONE;
+  }
+  if (low) {
+    touchSeen = now;
+  } else if (now - touchSeen > TOUCH_RELEASE_MS) {
+    touchDown = false;
+    return !touchDone && touchSeen - touchFrom < TOUCH_TAP_MS ? TOUCH_TAP : TOUCH_NONE;
+  }
+  if (!touchDone && now - touchFrom >= TOUCH_HOLD_MS) {
+    touchDone = true;
+    return TOUCH_HOLD;
+  }
+  return TOUCH_NONE;
+}
+
 // ---- Display task (core 0): the only code that draws after setup().
 // The rpm gauge and number glide towards the latest reading every frame, so
 // the needle moves smoothly although new values arrive only ~3-4x/s.
@@ -1254,10 +1312,7 @@ void dashTask(void *param) {
   unsigned long sparkAt = 0;
   unsigned long musLdrAt = 0;   // last light-sensor pause on the music page
   int drawnPage = PAGE_DASH;
-  bool touchWas = false;
-  int  touchLow = 0;            // consecutive frames PENIRQ has read low
-  unsigned long touchAt = 0;
-  unsigned long holdFrom = 0, holdSeen = 0;   // current press, for update mode
+  bool holdClears = false;      // what holding does, fixed when the press starts
   bool confirmed = false;
 
   // Self-test sweep, the way a cluster wakes up: run the bar to the top and
@@ -1275,29 +1330,27 @@ void dashTask(void *param) {
   for (;;) {
     // A tap anywhere switches page. Press detection only, so there is nothing
     // to calibrate: PENIRQ is low while the panel is touched.
-    touchLow = digitalRead(TOUCH_IRQ_PIN) == LOW ? touchLow + 1 : 0;
-    bool touched = touchLow >= TOUCH_HOLD_FRAMES;
-    if (touched && !touchWas && millis() - touchAt > TOUCH_DEBOUNCE_MS) {
-      touchAt = millis();
-      shPage = (shPage + 1) % PAGE_COUNT;
-      Serial.println("[TOUCH] page " + String(shPage == PAGE_DASH ? "dash" : shPage == PAGE_DIAG ? "diag" : "music") +
-                     " (held " + String(touchLow) + " frames)");
+    bool wasDown = touchDown;
+    int touch = touchStep(digitalRead(TOUCH_IRQ_PIN) == LOW, millis());
+    if (touchDown && !wasDown) {
+      holdClears = shPage == PAGE_DIAG && faultsStored();
+      if (clrState != CLR_ASKED) clrState = CLR_IDLE;       // message has been read
     }
-    touchWas = touched;
+    clrHolding = touchDown && holdClears && !touchDone && millis() - touchFrom > TOUCH_TAP_MS;
+    if (touch == TOUCH_TAP) {
+      shPage = (shPage + 1) % PAGE_COUNT;
+      Serial.println("[TOUCH] page " + String(shPage == PAGE_DASH ? "dash" : shPage == PAGE_DIAG ? "diag" : "music"));
+    } else if (touch == TOUCH_HOLD && holdClears) {
+      clrState = linkUp() ? CLR_ASKED : CLR_NOANSWER;
+    } else if (touch == TOUCH_HOLD && (DEMO_MODE || shRpm <= 0)) {
+      logOn = false;                          // not with the engine running
+      vTaskDelay(pdMS_TO_TICKS(500));         // lets a row being written finish
+      updateRestart();
+    }
 
     if (!confirmed && millis() > UPDATE_CONFIRM_MS) {
       confirmed = true;
       updateConfirm();
-    }
-    // Holding on restarts into update mode, but not with the engine running.
-    if (touched) {
-      if (millis() - holdSeen > UPDATE_HOLD_GAP_MS) holdFrom = millis();
-      holdSeen = millis();
-      if (millis() - holdFrom > UPDATE_HOLD_MS && (DEMO_MODE || shRpm <= 0)) {
-        logOn = false;
-        vTaskDelay(pdMS_TO_TICKS(500));       // lets a row being written finish
-        updateRestart();
-      }
     }
 
     if (shPage != drawnPage) {                   // rebuild the whole screen
@@ -1936,7 +1989,7 @@ bool requestParam(const uint8_t *payload, int payloadLen, const char *label,
 // requests into a dead bus at 600 ms per unanswered byte - when the session
 // looks lost.
 // One request/reply exchange per call - no pause between calls: the requests
-// themselves keep the session alive. RPM is read in 8 of every 10 exchanges
+// themselves keep the session alive. RPM is read in 5 of every 10 exchanges
 // (~3-4 new values per second); battery and coolant change slowly and are
 // read once per 10 exchanges each. Values that fail to decode (e.g. the
 // NAK the ECU sends for the first request after the handshake) keep their
@@ -1965,20 +2018,66 @@ float ntcTemp(int raw) {
   return -0.000014482f * x * x * x + 0.006319247f * x * x - 1.35140625f * x + 144.4095455f;
 }
 
+// One rpm exchange; *rpm is -1 when the reply doesn't decode.
+// RAM read -> type 0xFE + 2 bytes, both counting the same speed at different
+// resolutions (discovery runs, 12 Oct 2026):
+//   blk[3] = rpm / 10, which saturates at 0xFF = 2550 rpm
+//   blk[2] = rpm / 40, which carries on past that
+// Idle read 20 / 82 (800 / 820 rpm) and a held 3000 rpm averaged 74.6 on
+// blk[2] (2984 rpm). Both read 00 00 with the engine off.
+bool readRpm(uint8_t *blk, int *len, int *rpm) {
+  uint8_t req[] = {0x01, 0x02, 0x00, 0x3B};
+  *rpm = -1;
+  if (!requestParam(req, sizeof(req), "RPM", blk, len)) return false;
+  if (*len >= 5 && blk[1] == 0xFE)
+    *rpm = blk[3] < 0xFF ? blk[3] * 10 : blk[2] * 40;
+  return true;
+}
+
+// Clears the stored faults with request 05, which is what the Bosch protocol
+// family uses for it. Only with a fresh rpm reading of 0, and judged by reading
+// the faults back rather than by the reply. Returns false when the session is lost.
+bool clearFaults() {
+  uint8_t blk[MAX_BLOCK_LEN];
+  int len, rpm = -1;
+  for (int i = 0; i < 2 && rpm < 0; i++)     // the first request can get a NAK
+    if (!readRpm(blk, &len, &rpm)) return false;
+  if (rpm != 0) {
+    clrState = rpm > 0 ? CLR_ENGINE : CLR_NOANSWER;
+    return true;
+  }
+  logLine("Clearing faults, stored now: " + dtcField(), TFT_YELLOW);
+  uint8_t req[] = {0x05};
+  if (!requestParam(req, sizeof(req), "CLEAR", blk, &len)) return false;
+  bool refused = len >= 2 && blk[1] == 0x0A;
+  if (!pollDtc(blk, &len)) return false;
+  clrState = !faultsStored() ? CLR_IDLE : refused ? CLR_REFUSED : CLR_STILL;
+  logLine("Faults after clearing: " + dtcField() + (refused ? " (request refused)" : ""),
+          faultsStored() ? TFT_RED : TFT_GREEN);
+  return true;
+}
+
 bool pollAndDisplayParams() {
   uint8_t battReq[] = {0x01, 0x01, 0x00, 0x36};
-  uint8_t rpmReq[]  = {0x01, 0x02, 0x00, 0x3B};
   uint8_t coolReq[] = {0x08, ADC_COOLANT};
   uint8_t airTReq[] = {0x08, ADC_AIRTEMP};
   uint8_t airQReq[] = {0x08, ADC_AIRQTY};
+  uint8_t loadReq[] = {0x08, ADC_LOAD06};
 
   uint8_t blk[MAX_BLOCK_LEN];
-  int len;
+  int len, rpm;
 
   // On the diagnostics page the rotation is replaced by a sweep of every
-  // channel that answers, so the whole page refreshes in about 12 exchanges.
+  // channel that answers, plus the faults and the rpm: holding the screen and
+  // the SD log both need to know whether the engine is running now.
   if (shPage == PAGE_DIAG) {
-    int step = pollN++ % (ADC_SWEEP_N + 1);
+    int step = pollN++ % (ADC_SWEEP_N + 2);
+    if (step == ADC_SWEEP_N + 1) {
+      if (!readRpm(blk, &len, &rpm)) return false;
+      if (rpm >= 0) lastRpm = rpm;
+      dashValues(lastBatt, lastRpm, lastCool, lastAirT, lastAirQ);
+      return true;
+    }
     if (step == ADC_SWEEP_N) return pollDtc(blk, &len);   // one step asks for faults
     uint8_t req[] = {0x08, (uint8_t)step};
     if (!requestParam(req, sizeof(req), "ADC", blk, &len)) return false;
@@ -1993,8 +2092,9 @@ bool pollAndDisplayParams() {
   int slot = n % 10;
   // Faults are polled on the dashboard as well, not just on page 2, or a drive
   // would log nothing: they change rarely, so once every DTC_EVERY_CYCLES
-  // cycles is plenty and costs one rpm reading each time.
-  if (slot == 0 && (n / 10) % DTC_EVERY_CYCLES == 0) {
+  // cycles is plenty and costs one rpm reading each time. Until the first answer
+  // it asks every cycle, because the ECU refuses the first request of a session.
+  if (slot == 0 && (adcDtcLen == 0 || (n / 10) % DTC_EVERY_CYCLES == 0)) {
     if (!pollDtc(blk, &len)) return false;
     dashValues(lastBatt, lastRpm, lastCool, lastAirT, lastAirQ);
     return true;
@@ -2025,16 +2125,15 @@ bool pollAndDisplayParams() {
       int raw = blk[3] - AIRQ_ZERO;
       lastAirQ = (raw < 0 ? 0 : raw) * AIRQ_SCALE;
     }
+  } else if (slot == 9) {
+    if (!requestParam(loadReq, sizeof(loadReq), "ADC06", blk, &len)) return false;
+    if (len >= 5 && blk[1] == 0xFB) {          // only for the SD log
+      adcRaw[ADC_LOAD06] = blk[3];
+      adcSeen |= 1 << ADC_LOAD06;
+    }
   } else {
-    if (!requestParam(rpmReq, sizeof(rpmReq), "RPM", blk, &len)) return false;
-    // RPM: RAM read -> type 0xFE + 2 bytes, both counting the same speed at
-    // different resolutions (discovery runs, 12 Oct 2026):
-    //   blk[3] = rpm / 10, which saturates at 0xFF = 2550 rpm
-    //   blk[2] = rpm / 40, which carries on past that
-    // Idle read 20 / 82 (800 / 820 rpm) and a held 3000 rpm averaged 74.6 on
-    // blk[2] (2984 rpm). Both read 00 00 with the engine off.
-    if (len >= 5 && blk[1] == 0xFE)
-      lastRpm = blk[3] < 0xFF ? blk[3] * 10 : blk[2] * 40;
+    if (!readRpm(blk, &len, &rpm)) return false;
+    if (rpm >= 0) lastRpm = rpm;
   }
   dashValues(lastBatt, lastRpm, lastCool, lastAirT, lastAirQ);   // store only
 
@@ -2161,6 +2260,8 @@ void demoStep() {
     adcDtcLen = 3;
   }
 
+  if (clrState == CLR_ASKED) clrState = CLR_ENGINE;    // it always runs in demo mode
+
   delay(300);                        // ~ the real rpm update rate; the display
                                      // task animates in between
 }
@@ -2173,6 +2274,7 @@ void loop() {
 #endif
 
   if (!ecuConnected) {
+    if (clrState == CLR_ASKED) clrState = CLR_NOANSWER;   // never clear later, unasked
     if (millis() - lastAttempt > RETRY_SETTLE_MS) {
       msgCounter = 0;
       lastTx = -1;
@@ -2198,7 +2300,7 @@ void loop() {
     return;
   }
 
-  if (!pollAndDisplayParams()) {
+  if (!(clrState == CLR_ASKED ? clearFaults() : pollAndDisplayParams())) {
     logLine("Session lost - self-echo errors so far: " + String(selfEchoErrors) +
             " - reconnecting", TFT_RED);
     ecuConnected = false;

@@ -122,10 +122,11 @@ Print `case_clickfit.stl` and `case_fitcheck.stl` first; they check the fit in m
 ## Open items
 
 - The **kg/h scale for air quantity**: the display shows the raw count until there is something to calibrate it against.
-- **ADC 06** carries something that changes with load, still unidentified. The diagnostics page and the SD log are the tools for it.
+- **ADC 06** carries something that changes with load, still unidentified. The SD log records it next to the rpm (column `adc06`), so a drive can show what it follows.
 - A **measured point for the battery scale**. It reads plausibly on the car, but the 0.073 V/step fit has never been compared with a meter; the sketch logs the raw byte for this.
 - **Confirming air temp and air quantity**, which return sensible data but haven't been checked against a thermometer or a known airflow.
 - **Fault codes are read but not decoded.** Request `07` answers type `FC` + `00` (nothing stored) on this car, so the layout of a real fault has never been seen; the diagnostics page shows the raw bytes. Unplugging a sensor to induce one would give us the format.
+- **Clearing faults** (request `05`) works against the simulator, but the real ECU has never been asked.
 - The first request after the handshake always gets a NAK. It's harmless, but a short pause might avoid it.
 - `LDR_DARK` (the backlight's dark end) is a guess. Cover the light sensor, reset, and read the `LDR at boot:` line to set it properly.
 - The shift LED is on the board, so the printed lid hides it. It needs a hole or a light pipe above the LED to be any use in the car.

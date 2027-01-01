@@ -94,6 +94,9 @@ DEFAULT_PROFILE = {
         # Measured on the real ECU: request 07 answers type FC with a single
         # 00 byte, 28 reads out of 28. The empty reply here before was a guess.
         "07": {"kind": "fixed", "type": "FC", "data": "00"},        # no stored faults
+        # Clear the faults -> ACK, and 07 answers 00 from then on. A guess from the
+        # protocol family: the real ECU has never been asked.
+        "05": {"kind": "clear", "type": "09"},
     },
     "nak": {"type": "0A", "data": "06"},         # data byte as seen for a RAM read NAK
 }
@@ -307,6 +310,9 @@ class EcuSim:
         if kind == "adc" and data:
             vals = hx(spec["channels"].get("%02X" % data[0], "00 00"))
             return [rtype] + vals, "ADC ch %02X" % data[0]
+        if kind == "clear":
+            self.p["responses"]["07"]["data"] = "00"
+            return [rtype], "faults cleared"
         return block_body(spec), "type %02X" % typ
 
     # ---- one full session ---------------------------------------------------

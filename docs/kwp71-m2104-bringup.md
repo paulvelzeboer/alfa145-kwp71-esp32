@@ -427,7 +427,7 @@ Still open:
 
 ## Dashboard on the CYD screen
 
-**There are three pages, and a tap anywhere goes to the next one.** Page 1 is the
+**There are three pages, and a tap anywhere goes to the next one**, when the finger lifts. Page 1 is the
 dashboard below, page 2 the diagnostics page and page 3 the music spectrum, both
 further down.
 
@@ -490,7 +490,7 @@ like a working one.
 
 ### How the values update
 
-- **Polling:** one request/reply at a time, with no pauses; the requests themselves keep the session alive. Of every 10 exchanges, 6 read rpm and one each reads battery (#1), coolant (#3), air temp (#5) and air quantity (#7); the summary log line goes out on #9. Rpm keeps the majority of the slots because it is the only value that moves fast.
+- **Polling:** one request/reply at a time, with no pauses; the requests themselves keep the session alive. Of every 10 exchanges, 5 read rpm and one each reads battery (#1), coolant (#3), air temp (#5), air quantity (#7) and ADC 06 for the SD log (#9). Rpm keeps half of the slots because it is the only value that moves fast.
 - **Slower values:** battery, coolant, air temp and air quantity each refresh about every 3 s. That is far more often than any of them actually changes. A reply that doesn't decode keeps the previous value. Expected rate: about **3–4 new rpm values per second**, from about 13 bytes per exchange at 10 ms echo delay. That's an estimate, not measured yet.
 - **Two cores:** the K-line code runs in `loop()` on core 1. The screen is drawn only by `dashTask` on core 0, at about 25 frames per second. The K-line code just hands over numbers (plain variables) and texts (through a lock, a mutex), so drawing can never delay a K-line echo.
 - **Smooth bar:** every frame, the bar moves 18% of the remaining distance to the latest reading (`RPM_SMOOTHING`), reaching about 90% within about 0.5 s. So it glides instead of jumping between readings.
@@ -586,7 +586,7 @@ could vanish for up to its hold time after each zone crossing.
 | `BL_FREQ`, `BL_BITS`, `BL_MIN`, `BL_MAX` | 5000, 8, 40, 255 | backlight PWM, and the floor it never dims past |
 | `LDR_DARK`, `LDR_BRIGHT`, `LDR_SMOOTH`, `LDR_STEP` | 3000, 300, 0.05, 4 | the sensor's two ends, how fast it follows, smallest duty change worth writing |
 | `RGB_R_PIN`/`RGB_G_PIN`/`RGB_B_PIN`, `LDR_PIN` | 4/16/17, 34 | onboard LED (active low) and light sensor |
-| `TOUCH_IRQ_PIN`, `TOUCH_HOLD_FRAMES`, `TOUCH_DEBOUNCE_MS` | 36, 3, 350 | PENIRQ, how long a press must hold, and the gap between accepted taps |
+| `TOUCH_IRQ_PIN`, `TOUCH_HOLD_FRAMES`, `TOUCH_RELEASE_MS`, `TOUCH_TAP_MS`, `TOUCH_HOLD_MS` | 36, 3, 150, 1000, 5000 | PENIRQ, frames before a press counts, then in ms: no contact before it is over, the longest tap, and the hold |
 | `ADC_SWEEP_N`, `DTC_MAX`, `DTC_EVERY_CYCLES` | 0x0C, 8, 10 | channels swept on page 2, raw fault bytes kept, and how often the dashboard asks for faults |
 | `DIAG_X`/`DIAG_Y`, `DIAG_COLS`, `DIAG_CELL_W`/`DIAG_CELL_H` | 6/64, 4, 77/25 | the ADC grid on page 2 |
 | `DASH_FRAME_MS` | 40 | frame time of the display task (\~25 fps) |
@@ -623,11 +623,26 @@ That needs the bench wiring from P2b. The simulator's own reply to `07` was a
 guess (empty data) until the discovery runs measured it; it now answers `FC 00`.
 
 **The poller changes what it asks for on this page.** Instead of the 10-slot
-rotation it sweeps the 12 ADC channels plus one fault read, 13 exchanges in all,
-so the page refreshes in about 3.5 s. It deliberately stops at channel `0B`:
+rotation it sweeps the 12 ADC channels plus one fault read and one rpm read, 14
+exchanges in all, so the page refreshes in about 4 s. It deliberately stops at channel `0B`:
 `0C`–`0F` never reply, and asking for them would look like a lost session and
-trigger a reconnect. Rpm is not polled while this page is up, so the gauge is
-stale when you go back — it catches up within a frame or two.
+trigger a reconnect. The rpm is in the sweep because holding the screen and the SD
+log both need to know whether the engine is running.
+
+**Clearing the faults.** With a fault stored, the bottom right says `hold 5 s to
+clear faults`. Stop the engine, switch the ignition on and hold the screen; letting
+go within the 5 s gives it up. **Write the raw bytes down first**: clearing is
+permanent, although the SD log keeps them too.
+
+- Just before clearing, the sketch reads the rpm, and it only sends the request when
+  that is 0.
+- It sends request `05`, which the Bosch protocol family uses for this, and then
+  reads the faults back. The result on the screen comes from that, not from the reply.
+- If it didn't work, the bottom right says why until the next press: `stop the engine
+  first`, `the ECU refused to clear`, `the fault is still there` (repair it first) or
+  `no answer, try again`.
+- **Not yet tried on the real ECU.** It was tested with the sketch's own protocol code
+  against `m2104_sim.py`, whose answer to `05` is a guess.
 
 ### Page 3: music spectrum
 
@@ -762,7 +777,7 @@ looked at afterwards and intermittent faults chased.
 | | |
 | --- | --- |
 | File | the next free `/logNNNN.csv`, chosen at boot, so a drive never overwrites an earlier one |
-| Columns | `time_s,link,rpm,batt_v,coolant_c,airtemp_c,airqty_raw,dtc` |
+| Columns | `time_s,link,rpm,batt_v,coolant_c,airtemp_c,airqty_raw,dtc,adc06` |
 | Rate | one row per second |
 | Empty fields | a value that has not arrived yet is written as nothing, not as a sentinel, so the CSV loads cleanly |
 
@@ -775,7 +790,8 @@ For that to mean anything while driving, **the dashboard polls request `07` too*
 — not just the diagnostics page, which would otherwise be the only thing that
 ever asked. Faults change rarely, so it goes out once every `DTC_EVERY_CYCLES`
 (10) rotations of the 10-slot poll, roughly every 30 s, costing one rpm reading
-each time. Both pages go through the same `pollDtc()`, so they store and log it
+each time. Until the first answer it asks every rotation, since the ECU refuses the
+first request of a session. Both pages go through the same `pollDtc()`, so they store and log it
 identically.
 
 **Pins and bus.** CS 5, SCK 18, MISO 19, MOSI 23 — its own pins, and its own SPI
@@ -821,7 +837,7 @@ coordinate side has to be built and calibrated.
 GPIO 36 is input-only with no internal pull-up, so PENIRQ is held high only by
 the touch controller, with the display's SPI and the backlight PWM as noisy
 neighbours. A press therefore has to read low for `TOUCH_HOLD_FRAMES` frames in
-a row (120 ms) before it counts; a finger easily lasts that long and a spike does
+a row (120 ms) before it counts, and no contact for 150 ms before it is over; a finger easily lasts that long and a spike does
 not. Measured with nobody touching the screen: 0 switches in 12 s.
 
 ### Updating over Wi-Fi
@@ -837,7 +853,8 @@ for the Wi-Fi and the flash memory. The first version that has it must go on ove
 
    To update from a phone, put that file on the phone first.
 2. With the engine off, **hold the screen for 5 s**. The board restarts in update mode.
-   The page changes once at the start of the press, like with any tap.
+   On the diagnostics page with a fault stored, holding clears the faults instead, so
+   do it on another page.
 3. Join the Wi-Fi network `Alfa145-Update` with the password on the screen. It has no
    internet, so a phone may ask whether to stay connected: yes.
 4. Open `http://192.168.4.1`, choose the file and press Update. The board restarts by
