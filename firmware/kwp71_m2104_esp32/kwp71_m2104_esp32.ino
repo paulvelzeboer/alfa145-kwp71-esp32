@@ -242,6 +242,9 @@ unsigned long selfEchoErrors = 0; // bytes whose loopback was missing or wrong
 // "8888" is 128 px and lands at x 3-131, clear of the cells at 134. A fifth
 // digit would not fit, which is why the number is clamped to RPM_MAX below.
 #define RPM_CX   67
+#define TOP_H    24          // height of the strip along the top
+#define TOP_Y    16          // centre of its text, as low as the strip allows: the
+                             // 1-DIN cover hides the top rows when seen from above
 #define RPM_CY   108
 #define RPM_FONT 7
 
@@ -684,14 +687,14 @@ void drawRpmNumber(const String &txt, uint16_t col) {
 // Static parts; called once from setup() before the display task starts.
 // Badge and car name: the same strip on both pages, so it has one owner.
 void drawTopBar() {
-  tft.fillRect(0, 0, 320, 24, COL_BAR);
+  tft.fillRect(0, 0, 320, TOP_H, COL_BAR);
 #ifdef HAVE_LOGO
   tft.setSwapBytes(true);
-  tft.pushImage(4, (24 - LOGO_SMALL_SIZE) / 2, LOGO_SMALL_SIZE, LOGO_SMALL_SIZE, alfaLogo18);
+  tft.pushImage(4, TOP_H - LOGO_SMALL_SIZE, LOGO_SMALL_SIZE, LOGO_SMALL_SIZE, alfaLogo18);
   tft.setSwapBytes(false);
-  drawText("ALFA 145 QV", 8 + LOGO_SMALL_SIZE, 12, ML_DATUM, 2, TFT_WHITE, COL_BAR, 0);
+  drawText("ALFA 145 QV", 8 + LOGO_SMALL_SIZE, TOP_Y, ML_DATUM, 2, TFT_WHITE, COL_BAR, 0);
 #else
-  drawText("ALFA 145 QV", 6, 12, ML_DATUM, 2, TFT_WHITE, COL_BAR, 0);
+  drawText("ALFA 145 QV", 6, TOP_Y, ML_DATUM, 2, TFT_WHITE, COL_BAR, 0);
 #endif
 }
 
@@ -1170,7 +1173,8 @@ void dashBottom(const String &txt, uint16_t color) {
 }
 
 void dashIds() {
-  dashBottom("HW " + idHw + "  SW " + idSw + "  PN " + idPn, COL_LABEL);
+  // Single spaces: with double ones the last digit falls off the screen.
+  dashBottom("HW " + idHw + " SW " + idSw + " PN " + idPn, COL_LABEL);
 }
 
 // battV < 0, rpm < 0, coolantC/airT <= -999, airQ < 0 mean "no value" (--).
@@ -1208,8 +1212,8 @@ void shiftWarning(int rpm, bool force) {
   bool want = rpm >= RPM_RED && (millis() / SHIFT_BLINK_MS) % 2;
   if (want != shiftTextOn || force) {
     int w = tft.textWidth(SHIFT_TEXT, 2) + 6;
-    tft.fillRect(160 - w / 2, 2, w, 20, COL_BAR);
-    if (want) drawText(SHIFT_TEXT, 160, 12, MC_DATUM, 2, TFT_RED, COL_BAR, 0);
+    tft.fillRect(160 - w / 2, TOP_Y - 8, w, 16, COL_BAR);
+    if (want) drawText(SHIFT_TEXT, 160, TOP_Y, MC_DATUM, 2, TFT_RED, COL_BAR, 0);
     shiftTextOn = want;
   }
   ledShift(want);               // the onboard LED flashes on the same phase
@@ -1306,21 +1310,23 @@ void dashTask(void *param) {
     if (shBottomDirty) { bt = shBottom; bc = shBottomCol; bd = true; shBottomDirty = false; }
     xSemaphoreGive(dashMutex);
     if (sd) {
-      tft.fillRect(170, 0, 150, 24, COL_BAR);
+      tft.fillRect(170, 0, 150, TOP_H, COL_BAR);
       int w = tft.textWidth(st, 2);
       dotX = 314 - w - 10;
       dotCol = sc;
       dotPulse = sp;
-      tft.fillCircle(dotX, 12, 5, sc);
-      drawText(st, 314, 12, MR_DATUM, 2, sc, COL_BAR, 0);
+      tft.fillCircle(dotX, TOP_Y, 5, sc);
+      drawText(st, 314, TOP_Y, MR_DATUM, 2, sc, COL_BAR, 0);
     }
     // The dot breathes while the session isn't up, and sits steady once it is.
     if (dotPulse && dotX) {
       float ph = (millis() % DOT_PULSE_MS) / (float)DOT_PULSE_MS;
       uint8_t f = (uint8_t)(255.0f * (0.5f - 0.5f * cos(2 * PI * ph)));
-      tft.fillCircle(dotX, 12, 5, blend565(COL_BAR, dotCol, f));
+      tft.fillCircle(dotX, TOP_Y, 5, blend565(COL_BAR, dotCol, f));
     }
-    if (bd) drawText(bt, 6, 227, ML_DATUM, 2, bc, COL_BG, 308);
+    // Not on the diagnostics page: the SD log state and the tap hint are there.
+    if (bd && drawnPage != PAGE_DIAG)
+      drawText(bt, 6, 227, ML_DATUM, 2, bc, COL_BG, 308);
 
     if (drawnPage == PAGE_DIAG) {               // nothing below this is on page 2
       diagUpdate(false);

@@ -446,7 +446,7 @@ The CYD's screen shows a live dashboard: an L-shaped rpm bar wrapping four value
 │  └──────────────┘ └─────────┴─────────┘      │
 │ ▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓░░░░░░░░░░░░░░░░░░░ │  bottom leg
 │ 0       1       2       3       4            │  scale
-│ HW 0261204478  SW 1037357941  PN 46525168    │  bottom line
+│ HW 0261204478 SW 1037357941 PN 46525168      │  bottom line
 └──────────────────────────────────────────────┘
 ```
 
