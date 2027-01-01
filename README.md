@@ -10,9 +10,9 @@ Reads a **Bosch Motronic M2.10.4** (Alfa Romeo 145 QV, part 0261204478) over the
 
 *The three pages in the car (1 January 2027), in the [cover for the 1-DIN storage compartment](hardware/README.md#cover-for-the-1-din-storage-compartment): ignition on, engine off.*
 
-<img src="docs/images/car-engine-running.jpg" alt="The reader in the 1-DIN compartment with the engine running at 1300 rpm" width="280">
+[<img src="docs/images/car-demo.gif" alt="Video: the dashboard at 1300 rpm, a tap to the diagnostics page, and another to the moving music spectrum" width="400">](docs/images/car-demo.mp4)
 
-*With the engine running: 1300 rpm and 14.60 V.*
+*With the engine running: a tap switches from the dashboard to the diagnostics page, and another to the music spectrum. Click it for the [full video](docs/images/car-demo.mp4) (17 s, no sound).*
 
 <img src="docs/images/end.jpg" alt="The finished reader mounted in the car, connected to the ECU and showing live values" width="420">
 
