@@ -1,16 +1,22 @@
 # Alfa 145 QV KWP71 reader: ESP32 CYD + ISO 9141 Click
 
-Reads a **Bosch Motronic M2.10.4** (Alfa Romeo 145 QV, part 0261204478) over the K-line with the old Bosch **KWP71** protocol. It runs on an **ESP32-2432S028 "Cheap Yellow Display"** with a **MikroE ISO 9141 Click**, and shows a live dashboard on the CYD's screen: an L-shaped rpm bar that runs along the bottom and up the right edge, wrapping four values (battery, coolant, air temp, air quantity), each with its own symbol and coloured by its own reading. It has a cluster-style boot sweep, a peak-hold tick, a 30 s rpm history trace, a blinking red zone with a `Shift!` warning that also flashes the board's own LED, the ECU ID numbers, and a boot splash with the car badge. The backlight dims itself using the CYD's light sensor. **Tapping the screen** switches to a diagnostics page: every ADC channel the ECU answers, raw, the session's extremes, and whether the ECU has any stored fault codes. **A second tap** shows a music spectrum analyzer, fed by a microphone module or from the stereo through a small input circuit (new, not yet tried on the hardware). **Every drive is logged to the micro-SD card** as `/logNNNN.csv`, one row per second.
+Reads a **Bosch Motronic M2.10.4** (Alfa Romeo 145 QV, part 0261204478) over the K-line with the old Bosch **KWP71** protocol. It runs on an **ESP32-2432S028 "Cheap Yellow Display"** with a **MikroE ISO 9141 Click**, and shows a live dashboard on the CYD's screen: an L-shaped rpm bar that runs along the bottom and up the right edge, wrapping four values (battery, coolant, air temp, air quantity), each with its own symbol and coloured by its own reading. It has a cluster-style boot sweep, a peak-hold tick, a 30 s rpm history trace, a blinking red zone with a `Shift!` warning that also flashes the board's own LED, the ECU ID numbers, and a boot splash with the car badge. The backlight dims itself using the CYD's light sensor. **Tapping the screen** switches to a diagnostics page: every ADC channel the ECU answers, raw, the session's extremes, and whether the ECU has any stored fault codes. **A second tap** shows a music spectrum analyzer, fed by a microphone module or from the stereo through a small input circuit. **Every drive is logged to the micro-SD card** as `/logNNNN.csv`, one row per second.
 
 **Status (12 Oct 2026):** the full handshake and live values work on the real ECU, including the ID blocks (HW 0261204478, SW 1037357941, PN 46525168). A discovery run over all the ECU's ADC channels, in five engine states, identified throttle, battery, coolant, air quantity, intake air temperature and lambda, and gave the rpm and battery scales; all five dashboard values are now read from the car. Tested on the car the same day: the handshake, the smoother dashboard, and the rpm and battery readings all behave, and air temp and air quantity return data that still has to be checked against something known.
 
+| Dashboard | Diagnostics | Music spectrum |
+| --- | --- | --- |
+| <img src="docs/images/car-dashboard.jpg" alt="Dashboard page in the car: CONNECTED, battery, coolant, air temperature and air quantity" width="280"> | <img src="docs/images/car-diagnostics.jpg" alt="Diagnostics page in the car: no faults stored, twelve raw ADC channels and the session extremes" width="280"> | <img src="docs/images/car-music.jpg" alt="Music page in the car: green spectrum bars with white peak markers, under the playing stereo" width="280"> |
+
+*The three pages in the car (1 January 2027), in the [cover for the 1-DIN storage compartment](hardware/README.md#cover-for-the-1-din-storage-compartment): ignition on, engine off.*
+
+<img src="docs/images/car-engine-running.jpg" alt="The reader in the 1-DIN compartment with the engine running at 1300 rpm" width="280">
+
+*With the engine running: 1300 rpm and 14.60 V.*
+
 <img src="docs/images/end.jpg" alt="The finished reader mounted in the car, connected to the ECU and showing live values" width="420">
 
-*Finished and working in the car: a live session at a cold fast idle — 1280 rpm, 14.53 V with the alternator charging, coolant and intake air both still at 20 °C, air quantity 57, and the ECU's own part numbers along the bottom. The quadrifoglio on the lid is the multi-colour inlay printed in white and green.*
-
-<img src="docs/images/music-demo.png" alt="The music spectrum page in demo mode" width="420">
-
-*The music page, rendered on a PC from the firmware's own drawing code in demo mode (a synthetic beat, a gliding note and a hiss), not a photo of the CYD.*
+*The earlier stand-alone case, working in the car: a live session at a cold fast idle — 1280 rpm, 14.53 V with the alternator charging, coolant and intake air both still at 20 °C, air quantity 57, and the ECU's own part numbers along the bottom. The quadrifoglio on the lid is the multi-colour inlay printed in white and green.*
 
 The full bring-up story, wiring, protocol findings and troubleshooting are in **[docs/kwp71-m2104-bringup.md](docs/kwp71-m2104-bringup.md)**.
 

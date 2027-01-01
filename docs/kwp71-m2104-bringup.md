@@ -596,6 +596,8 @@ could vanish for up to its hold time after each zone crossing.
 
 ### Page 2: diagnostics
 
+<img src="images/car-diagnostics.jpg" alt="Diagnostics page in the car: no faults stored, twelve raw ADC channels and the session extremes" width="480">
+
 Tap the dashboard to reach it; the next tap goes on to the music page.
 
 | Element | Position | Shows |
@@ -629,12 +631,17 @@ stale when you go back — it catches up within a frame or two.
 
 ### Page 3: music spectrum
 
-**Status: compiled and desk-tested with synthetic tones, not yet run on the CYD
-or on real audio.**
+**Status: works in the car with the MAX9814 microphone (option A).** The cable
+from the stereo (option B) has not been tried. Nor has the page at speed, with
+road and wind noise.
 
 Twenty bars from 40 Hz to 16 kHz with falling peak markers, about 25 frames per
 second. Rpm polling and the SD log carry on behind it, and `Shift!` and the
 shift LED still work here.
+
+<img src="images/car-music.jpg" alt="Music page in the car, under the playing stereo" width="480">
+
+*In the car, with music playing and the ECU connected.*
 
 <img src="images/music-demo.png" alt="Music page: twenty green, yellow and red segmented bars with white peak markers, labelled 60 Hz to 8 kHz" width="480">
 
