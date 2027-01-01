@@ -824,6 +824,41 @@ neighbours. A press therefore has to read low for `TOUCH_HOLD_FRAMES` frames in
 a row (120 ms) before it counts; a finger easily lasts that long and a spike does
 not. Measured with nobody touching the screen: 0 switches in 12 s.
 
+### Updating over Wi-Fi
+
+Not yet tried on the board: the update code was tested on a computer with stand-ins
+for the Wi-Fi and the flash memory. The first version that has it must go on over USB.
+
+1. Build the file; it is `build/kwp71_m2104_esp32.ino.bin`:
+
+   ```sh
+   arduino-cli compile --fqbn esp32:esp32:esp32 --output-dir build firmware/kwp71_m2104_esp32
+   ```
+
+   To update from a phone, put that file on the phone first.
+2. With the engine off, **hold the screen for 5 s**. The board restarts in update mode.
+   The page changes once at the start of the press, like with any tap.
+3. Join the Wi-Fi network `Alfa145-Update` with the password on the screen. It has no
+   internet, so a phone may ask whether to stay connected: yes.
+4. Open `http://192.168.4.1`, choose the file and press Update. The board restarts by
+   itself. **Leave it on for 20 s after that**, see below.
+
+A tap leaves update mode, and so do 10 minutes without use.
+
+- **Wi-Fi is only on in update mode**, and nothing else runs then: no K-line, no
+  microphone, no SD log. `setup()` picks the mode from a flag that survives a restart.
+- **The password is new every time**, so there is none in the source code.
+- **A failed upload changes nothing.** The file goes to the spare app partition, and the
+  board only switches to it once it is complete and its checksum is right. The
+  bootloader, merged and partitions files from the same folder are refused.
+- **A version that crashes goes back by itself.** It has to run for 20 s
+  (`UPDATE_CONFIRM_MS`) to be kept; a restart before that brings back the previous one,
+  and so does switching off the power. A version that runs but is wrong in another way
+  stays, and so does another ESP32 project's app file: those need USB.
+- **Engine off** means no rpm reading above 0. Without an ECU connection there is no
+  reading, so it works then too.
+- The sketch now fills 89 % of its app partition, against 39 % without Wi-Fi.
+
 ### Screen setup for this CYD
 
 This panel needs three settings that the TFT\_eSPI `User_Setup.h` doesn't make. They're in `setup()` of the sketch, so the library stays unchanged:

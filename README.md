@@ -67,6 +67,8 @@ arduino-cli monitor -p /dev/cu.usbserial-XXXX -c baudrate=115200
 
 The CYD's CH340 USB chip drops out at the default 921600 baud, hence `UploadSpeed=115200`.
 
+Once this version is on the board, later ones can go over Wi-Fi, without opening the cover: hold the screen for 5 s with the engine off and follow the steps on it. See [the doc](docs/kwp71-m2104-bringup.md#updating-over-wi-fi).
+
 `#define DEMO_MODE 1` shows simulated values without an ECU. Set it to `0` for the car.
 
 The Alfa badge on the boot splash and in the status bar comes from an image that isn't in this repository, since car maker logos are trademarks. To show it, put your own `logo.png` in the project root and run:

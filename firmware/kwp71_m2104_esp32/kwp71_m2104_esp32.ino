@@ -106,6 +106,8 @@ TFT_eSPI tft = TFT_eSPI();
 // noisy neighbours. A real press lasts far longer than a spike, so the pin has
 // to read low for this many frames in a row before it counts.
 #define TOUCH_HOLD_FRAMES 3    // 3 x DASH_FRAME_MS = 120 ms
+#define UPDATE_HOLD_MS 5000    // holding the screen this long starts update mode
+#define UPDATE_HOLD_GAP_MS 200 // a pressing finger may lose contact this briefly
 
 // Three pages; a tap anywhere goes to the next. The diagnostics page sweeps the
 // ADC channels instead of the usual rotation, so it needs its own state. The
@@ -1235,6 +1237,8 @@ void backlightUpdate(float smooth) {
   }
 }
 
+#include "update_mode.h"     // here, because it draws with the helpers above
+
 // ---- Display task (core 0): the only code that draws after setup().
 // The rpm gauge and number glide towards the latest reading every frame, so
 // the needle moves smoothly although new values arrive only ~3-4x/s.
@@ -1253,6 +1257,8 @@ void dashTask(void *param) {
   bool touchWas = false;
   int  touchLow = 0;            // consecutive frames PENIRQ has read low
   unsigned long touchAt = 0;
+  unsigned long holdFrom = 0, holdSeen = 0;   // current press, for update mode
+  bool confirmed = false;
 
   // Self-test sweep, the way a cluster wakes up: run the bar to the top and
   // back once. It also proves both legs and the red zone draw before any data
@@ -1278,6 +1284,21 @@ void dashTask(void *param) {
                      " (held " + String(touchLow) + " frames)");
     }
     touchWas = touched;
+
+    if (!confirmed && millis() > UPDATE_CONFIRM_MS) {
+      confirmed = true;
+      updateConfirm();
+    }
+    // Holding on restarts into update mode, but not with the engine running.
+    if (touched) {
+      if (millis() - holdSeen > UPDATE_HOLD_GAP_MS) holdFrom = millis();
+      holdSeen = millis();
+      if (millis() - holdFrom > UPDATE_HOLD_MS && (DEMO_MODE || shRpm <= 0)) {
+        logOn = false;
+        vTaskDelay(pdMS_TO_TICKS(500));       // lets a row being written finish
+        updateRestart();
+      }
+    }
 
     if (shPage != drawnPage) {                   // rebuild the whole screen
       if (drawnPage == PAGE_MUSIC) audioStop();
@@ -2032,6 +2053,8 @@ bool pollAndDisplayParams() {
 // ---------- SETUP / LOOP ----------
 void setup() {
   Serial.begin(115200);
+  pinMode(K_TX_PIN, OUTPUT);            // K-line idle, in update mode too
+  digitalWrite(K_TX_PIN, HIGH);
 
   tft.init();
   // TFT_eSPI's ST7789 init switches colour inversion ON; this CYD panel
@@ -2061,6 +2084,9 @@ void setup() {
   tft.writecommand(TFT_MADCTL);
   tft.writedata(TFT_MAD_MX | TFT_MAD_MV | TFT_MAD_BGR);
   tft.setTextSize(1);
+  bool wantUpdate = updateRequest == UPDATE_MAGIC;
+  updateRequest = 0;                    // once only: the next restart is normal
+  if (wantUpdate) updateMode();         // never returns
   dashMutex = xSemaphoreCreateMutex();
   drawSplash();
   delay(SPLASH_MS);
@@ -2071,9 +2097,6 @@ void setup() {
   xTaskCreatePinnedToCore(dashTask, "dash", 6144, NULL, 1, NULL, 0);
   logOn = logBegin();
   if (logOn) xTaskCreatePinnedToCore(logTask, "log", 6144, NULL, 1, NULL, 0);
-
-  pinMode(K_TX_PIN, OUTPUT);
-  digitalWrite(K_TX_PIN, HIGH);
 
 #if DEMO_MODE
   dashStatus("DEMO", TFT_CYAN);
